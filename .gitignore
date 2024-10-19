@@ -1,0 +1,4 @@
+__pycache__
+.venv
+poetry.lock
+.DS_Store
