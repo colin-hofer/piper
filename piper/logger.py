@@ -1,11 +1,13 @@
 from typing import TYPE_CHECKING
 from loguru import logger
-from .database import PostgresDB
+import asyncio
+
 
 if TYPE_CHECKING:
+    from .database import PostgresDB
     from .core import Run, Pipeline
     from .models import RequestLog, TaskRun
-
+    
 BLUE = "\033[34m"
 CYAN = "\033[36m"
 YELLOW = "\033[33m"
@@ -23,12 +25,53 @@ GRAY = "\033[90m"
 BLACK = "\033[30m"
 R = "\033[0m"
 
+LOG_TABLES = ["""
+CREATE TABLE IF NOT EXISTS logs.pipeline_run (
+    id UUID PRIMARY KEY,
+    pipeline VARCHAR(255) NOT NULL,
+    start_time TIMESTAMPTZ NOT NULL,
+    end_time TIMESTAMPTZ,
+    duration FLOAT,
+    status VARCHAR(20) NOT NULL CHECK (status IN ('Running', 'Completed', 'Failed')),
+    errors INT DEFAULT 0
+);""",
+"""
+CREATE TABLE IF NOT EXISTS logs.task_run (
+    id UUID PRIMARY KEY,
+    pipeline VARCHAR(255) NOT NULL,
+    run_id UUID NOT NULL REFERENCES logs.pipeline_run(id) ON DELETE CASCADE,
+    task TEXT NOT NULL,
+    start_time TIMESTAMPTZ NOT NULL,
+    end_time TIMESTAMPTZ,
+    duration FLOAT,
+    status VARCHAR(20) NOT NULL CHECK (status IN ('Running', 'Completed', 'Failed')),
+    error TEXT
+);""",
+"""
+CREATE TABLE IF NOT EXISTS logs.http_request (
+    id UUID PRIMARY KEY,
+    run_id UUID NOT NULL REFERENCES logs.pipeline_run(id) ON DELETE CASCADE,
+    pipeline VARCHAR(255) NOT NULL,
+    task TEXT,
+    start_time TIMESTAMPTZ NOT NULL,
+    end_time TIMESTAMPTZ,
+    duration FLOAT,
+    method VARCHAR(10) NOT NULL CHECK (method IN ('GET', 'PUT', 'POST', 'PATCH', 'DELETE')),
+    url TEXT NOT NULL,
+    status_code INT,
+    status VARCHAR(20) NOT NULL CHECK (status IN ('Running', 'Completed', 'Failed')),
+    error TEXT
+);"""]
+
 
 class Logger:
 
-    def __init__(self, db: "PostgresDB"):
-        # Simple format with timestamp, log level, and message
-        self.db = db
+    def __init__(self, db: "PostgresDB" = None):
+        self._db = False
+        if db is not None:
+            self.db = db
+            self._db = True
+            
         custom_format = "<blue>{time:YYYY-MM-DD HH:mm:ss}</blue> | <level>{level}</level> | {message}"
         logger.remove()  
         logger.add(lambda msg: print(msg, end=""), format=custom_format, colorize=True)
@@ -36,6 +79,25 @@ class Logger:
         self.error = logger.error
         self.warning = logger.warning
         self.critical = logger.critical
+        
+    async def init_logs(self):
+        await self.db.create_schema("logs")
+        await asyncio.gather(*[self.db.execute(t) for t in LOG_TABLES])
+        
+    async def log_run(self, run: "Run"):
+        self._log_run(run)
+        if self._db:
+            await self._upsert_run_obj(run)
+            
+    async def log_task(self, task_run: "TaskRun"):
+        self._log_task(task_run)
+        if self._db:
+            await self._upsert_taskrun_obj(task_run)
+
+    async def log_http(self, log: "RequestLog"):
+        self._log_http(log)
+        if self._db:
+            await self._insert_http_obj(log)
 
     def _log_run(self, run: "Run"):
         """Log information about a pipeline run."""
@@ -64,20 +126,18 @@ class Logger:
         msg = f"{MAGENTA}MAIN{R} | {pipeline.name} | Pipeline is locked and currently running"
         logger.opt(ansi=True).log("WARNING", msg)
         
-    async def log_run(self, run: "Run"):
-        """Insert a new pipeline run log, or update it if it already exists."""
-        self._log_run(run)
+    async def _upsert_run_obj(self, run: "Run"):
         query = """
-        INSERT INTO logs.pipeline_run (id, pipeline, start_time, end_time, duration, status, errors)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
-        ON CONFLICT (id)
-        DO UPDATE SET
-            pipeline = EXCLUDED.pipeline,
-            start_time = EXCLUDED.start_time,
-            end_time = EXCLUDED.end_time,
-            duration = EXCLUDED.duration,
-            status = EXCLUDED.status,
-            errors = EXCLUDED.errors
+            INSERT INTO logs.pipeline_run (id, pipeline, start_time, end_time, duration, status, errors)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ON CONFLICT (id)
+            DO UPDATE SET
+                pipeline = EXCLUDED.pipeline,
+                start_time = EXCLUDED.start_time,
+                end_time = EXCLUDED.end_time,
+                duration = EXCLUDED.duration,
+                status = EXCLUDED.status,
+                errors = EXCLUDED.errors
         """
         await self.db.execute(query, [
             run.id, 
@@ -88,23 +148,21 @@ class Logger:
             run.status, 
             run.errors
         ])
-
-    async def log_task(self, task_run: "TaskRun"):
-        """Insert a new task run log, or update it if it already exists."""
-        self._log_task(task_run)
+        
+    async def _upsert_taskrun_obj(self, task_run: "TaskRun"):
         query = """
-        INSERT INTO logs.task_run (id, pipeline, run_id, task, start_time, end_time, duration, status, error)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-        ON CONFLICT (id) 
-        DO UPDATE SET
-            pipeline = EXCLUDED.pipeline,
-            run_id = EXCLUDED.run_id,
-            task = EXCLUDED.task,
-            start_time = EXCLUDED.start_time,
-            end_time = EXCLUDED.end_time,
-            duration = EXCLUDED.duration,
-            status = EXCLUDED.status,
-            error = EXCLUDED.error
+            INSERT INTO logs.task_run (id, pipeline, run_id, task, start_time, end_time, duration, status, error)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            ON CONFLICT (id) 
+            DO UPDATE SET
+                pipeline = EXCLUDED.pipeline,
+                run_id = EXCLUDED.run_id,
+                task = EXCLUDED.task,
+                start_time = EXCLUDED.start_time,
+                end_time = EXCLUDED.end_time,
+                duration = EXCLUDED.duration,
+                status = EXCLUDED.status,
+                error = EXCLUDED.error
         """
         await self.db.execute(query, [
             task_run.id, 
@@ -118,12 +176,10 @@ class Logger:
             task_run.error
         ])
         
-    async def log_http(self, log: "RequestLog"):
-        """Insert a new HTTP request log."""
-        self._log_http(log)
+    async def _insert_http_obj(self, log: "RequestLog"):
         query = """
-        INSERT INTO logs.http_request (id, run_id, pipeline, task, start_time, end_time, duration, method, url, status_code, status, error)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            INSERT INTO logs.http_request (id, run_id, pipeline, task, start_time, end_time, duration, method, url, status_code, status, error)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         """
         await self.db.execute(query, [
             log.id,
@@ -139,5 +195,9 @@ class Logger:
             log.status,
             log.error
         ])
+        
+        
+
+
 
     

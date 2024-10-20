@@ -1,55 +1,13 @@
 import asyncpg
+from contextlib import asynccontextmanager
+from typing import List, Optional, Tuple, List, Dict, Union, Any
 import polars as pl
 import logging
-import asyncio
 import hashlib
-from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import List, Dict, Any, Optional, Tuple, Union
-
-
-DATABASE_URL = "postgres://colin:1234@localhost:5432/piper"
-
-LOG_TABLES = ["""
-CREATE TABLE IF NOT EXISTS logs.pipeline_run (
-    id UUID PRIMARY KEY,
-    pipeline VARCHAR(255) NOT NULL,
-    start_time TIMESTAMPTZ NOT NULL,
-    end_time TIMESTAMPTZ,
-    duration FLOAT,
-    status VARCHAR(20) NOT NULL CHECK (status IN ('Running', 'Completed', 'Failed')),
-    errors INT DEFAULT 0
-);""",
-"""
-CREATE TABLE IF NOT EXISTS logs.task_run (
-    id UUID PRIMARY KEY,
-    pipeline VARCHAR(255) NOT NULL,
-    run_id UUID NOT NULL REFERENCES logs.pipeline_run(id) ON DELETE CASCADE,
-    task TEXT NOT NULL,
-    start_time TIMESTAMPTZ NOT NULL,
-    end_time TIMESTAMPTZ,
-    duration FLOAT,
-    status VARCHAR(20) NOT NULL CHECK (status IN ('Running', 'Completed', 'Failed')),
-    error TEXT
-);""",
-"""
-CREATE TABLE IF NOT EXISTS logs.http_request (
-    id UUID PRIMARY KEY,
-    run_id UUID NOT NULL REFERENCES logs.pipeline_run(id) ON DELETE CASCADE,
-    pipeline VARCHAR(255) NOT NULL,
-    task TEXT,
-    start_time TIMESTAMPTZ NOT NULL,
-    end_time TIMESTAMPTZ,
-    duration FLOAT,
-    method VARCHAR(10) NOT NULL CHECK (method IN ('GET', 'PUT', 'POST', 'PATCH', 'DELETE')),
-    url TEXT NOT NULL,
-    status_code INT,
-    status VARCHAR(20) NOT NULL CHECK (status IN ('Running', 'Completed', 'Failed')),
-    error TEXT
-);"""]
 
 class PostgresDB:
-    def __init__(self, url: str = DATABASE_URL, min_connections: int = 1, max_connections: int = 10):
+    def __init__(self, url: str = None, min_connections: int = 1, max_connections: int = 10):
         self.url = url
         self.min_connections = min_connections
         self.max_connections = max_connections
@@ -202,11 +160,6 @@ class PostgresDB:
 
     async def create_schema(self, schema: str):
         await self.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-        
-    async def init_logs(self):
-        await self.create_schema("logs")
-        for stmt in LOG_TABLES:
-            await self.execute(stmt)
 
     async def write(self, df: pl.DataFrame, table_name: str, if_exists: str = 'upsert',
                     chunk_size: int = 10000, primary_keys: Optional[List[str]] = None) -> None:
@@ -259,4 +212,3 @@ class PostgresDB:
         except Exception as e:
             self.logger.error(f"Error writing to database: {str(e)}")
             raise
-        

@@ -2,15 +2,19 @@ from typing import List, Callable, Coroutine, TYPE_CHECKING
 import asyncio
 from .run import Run
 from .task import Task
-from ..database import PostgresDB
 from ..logger import Logger
 from ..models import Config
 
+if TYPE_CHECKING:
+    from ..database import BaseDB
+
 class Pipeline:
-    def __init__(self, name: str, db: PostgresDB = None, logger: Logger = None):
-        self.db = db or PostgresDB()
-        self.logger = logger or Logger(self.db)
+    db: "BaseDB" = None
+
+    def __init__(self, name: str, db: "BaseDB" = None, logger: Logger = None):
         self.name = name
+        self.db = db
+        self.logger = logger or Logger(self.db)
         self.tasks: List[Task] = []
         self._is_locked = False
 
@@ -32,15 +36,14 @@ class Pipeline:
             self.logger.pipeline_locked(self)
             return
         self._is_locked = config.lock_pipeline
+        await self.logger.init_logs()
         run = Run(
             pipeline=self, 
             config=config, 
             db=self.db,
             logger=self.logger
         )
-        await self.db.init_logs()
         await self.logger.log_run(run)
-
         interval_tasks = [task for task in self.tasks if task.interval_minutes]
         interval_task_group = asyncio.Future()  # Future that will track interval tasks
         
