@@ -1,1 +1,0 @@
-from .tables import HTTP_LOG, TASK_LOG

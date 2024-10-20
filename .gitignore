@@ -2,3 +2,6 @@ __pycache__
 .venv
 poetry.lock
 .DS_Store
+temp.py
+schemas.py
+tesst.py

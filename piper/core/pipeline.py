@@ -1,92 +1,80 @@
+from typing import List, Callable, Coroutine, TYPE_CHECKING
 import asyncio
-import polars as pl
-from uuid import uuid4
-from typing import List
-from datetime import datetime
-from contextlib import asynccontextmanager
-from .config import Config
-from .tasks import Task, Auth
-from ..database.postgres import PostgresDB
-from ..http.client import HTTPClient
-from ..logger.tables import LOG_TABLES
-
+from .run import Run
+from .task import Task
+from ..database import PostgresDB
+from ..logger import Logger
+from ..models import Config
 
 class Pipeline:
-    name: str
-    auth_task: Auth = None
-    tasks: List[Task] = []
-    
-    def __init__(self, config: Config):
-        self.load_tasks()
-        self.config = config
-        self.db = PostgresDB(config.database_url)
-        self.http = HTTPClient(self)
-        self.running = False
-        self.error_count = 0
-        self._auth_lock = asyncio.Lock()
-        self._bypass_auth = False
+    def __init__(self, name: str, db: PostgresDB = None, logger: Logger = None):
+        self.db = db or PostgresDB()
+        self.logger = logger or Logger(self.db)
+        self.name = name
+        self.tasks: List[Task] = []
+        self._is_locked = False
+
+    def task(self, **kwargs):
+        """Decorator to create a pipeline task with flexible behavior."""
+        def decorator(func: Callable[[Run], Coroutine]):
+            obj = Task(self, func, **kwargs)
+            self.tasks.append(obj)
+            return obj
+        return decorator
         
-    async def get_last_run(self):
-        
-        await self.db.query(f"""
-            SELECT MAX(timestamp) FROM logs.execution 
-            WHERE pipeline='{self.name}' AND level='INFO'          
-        """)
+    async def _run_main(self, config: "Config", run: Run):
+        selected_tasks = [t for t in self.tasks if t.name in config.tasks] if config.tasks else self.tasks
+        mains = [task for task in selected_tasks if task.main]
+        await asyncio.gather(*[task(run) for task in mains])
 
-    async def run(self, *tasks):
-        """Run all pipeline tasks or a subset if provided."""
-        if self.running:
-            raise RuntimeError(f"{self.name} pipeline already running")
-        self.running = True
-        self.error_count = 0
-        try:
-            await self.init_log_db()
-            self.run_id = uuid4().hex
-            self.running = True
-            task_methods = [getattr(self, item) for item in tasks] if tasks else self.tasks
-            async with self.http.get_session() as session:
-                self.http._session = session
-                try:
-                    await self.check_auth()
-                    await asyncio.gather(*(task() for task in task_methods))
-                except Exception as e:
-                    raise 
-                finally:
-                    await self.http._session.close()
-        finally:
-            self.running = False
-            
-    async def init_log_db(self):
-        tasks = [self.db.execute(sql) for sql in LOG_TABLES]
-        await asyncio.gather(*tasks)
-
-    def load_tasks(self):
-        for item in [getattr(self, item) for item in dir(self)]:
-            if isinstance(item, Auth):
-                self.auth_task = item
-            elif isinstance(item, Task):
-                self.tasks.append(item)
-    
-    @asynccontextmanager
-    async def bypass_auth_context(self):
-        """Context manager to allow bypassing auth lock."""
-        self._bypass_auth = True
-        try:
-            yield
-        finally:
-            self._bypass_auth = False
-
-    async def check_auth(self):
-        """Check if authorization is required and refresh it if needed."""
-        if self._bypass_auth or self.auth_task is None:
+    async def run(self, config: "Config"):
+        if self._is_locked:
+            self.logger.pipeline_locked(self)
             return
+        self._is_locked = config.lock_pipeline
+        run = Run(
+            pipeline=self, 
+            config=config, 
+            db=self.db,
+            logger=self.logger
+        )
+        await self.db.init_logs()
+        await self.logger.log_run(run)
+
+        interval_tasks = [task for task in self.tasks if task.interval_minutes]
+        interval_task_group = asyncio.Future()  # Future that will track interval tasks
         
-        async with self._auth_lock:
-            if self.auth_task.expires_at < datetime.now():
-                async with self.bypass_auth_context():
-                    await self.auth_task()
+        async with run.http.get_session() as session:
+            run.http._session = session
+            try:
 
-    async def upsert_df(self, df: pl.DataFrame, table_name: str, update_on: list):
-        await self.db.write(df, f"{self.name}.{table_name}", primary_keys=update_on, if_exists='upsert')
+                await asyncio.gather(*[task(run) for task in self.tasks if task.run_first]) # First tasks
+                
+                interval_coroutines = [task.run_at_interval(run) for task in interval_tasks] 
+                interval_task_group = asyncio.gather(*interval_coroutines) # Interval tasks 
+                
+                await self._run_main(config, run) # Main tasks
+                
+                await asyncio.gather(*[task(run) for task in self.tasks if task.run_last]) # Last tasks
 
+                run.finish("Completed")
+            except Exception as e:
+                run.finish("Failed", error=e)
+                run.errors += 1
+                raise e
+            finally:
+                # Ensure interval tasks are cancelled
+                if interval_task_group and not interval_task_group.cancelled():
+                    interval_task_group.cancel()
+                    try:
+                        await interval_task_group  # Await cancellation of interval tasks
+                    except asyncio.CancelledError:
+                        pass
+                if run.status == "Running":
+                    run.finish("Failed")
+                await self.logger.log_run(run)
+                self._is_locked = False
+                
 
+# Rebuild Run model after Pipeline is defined
+Run.model_rebuild()
