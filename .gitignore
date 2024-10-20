@@ -1,7 +1,7 @@
 __pycache__
+test.py
 .venv
 poetry.lock
 .DS_Store
-temp.py
-schemas.py
-tesst.py
+testing
+

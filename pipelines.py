@@ -9,7 +9,7 @@ Piper v0.3
 6. Modular: decorated pipeline tasks should be independant so specific tasks can be run when necessary instead of the entire pipeline
 """
 from piper import Pipeline, Run, Config
-from schemas import Projects, ProcessInstances, ProcessTypes
+from testing.schemas import Projects, ProcessInstances, ProcessTypes
 import asyncio
 import os
 
