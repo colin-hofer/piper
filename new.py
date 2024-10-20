@@ -1,3 +1,4 @@
+
 """
 Piper v0.3
 
@@ -13,8 +14,7 @@ from testing.schemas import Projects, ProcessInstances, ProcessTypes
 import asyncio
 import os
 
-
-ebuilder = Pipeline("EBuilder")
+ebuilder = Pipeline("ebuilder")
 
 @ebuilder.task(run_first=True, interval_minutes=15)
 async def get_token(run: Run):
@@ -29,13 +29,13 @@ async def get_token(run: Run):
     token = response['access_token'] 
     run.headers = {"Authorization": f"Bearer {token}"}
 
-@ebuilder.task(main=True)
+@ebuilder.task()
 async def projects(run: Run):
     data = await run.http.get_offset_paginated(os.path.join(run.config.base_url, "Projects"), headers=run.headers)
     df = Projects(data).collect()
     await run.db.write(df, 'ebuilder.projects', primary_keys=['project_id'])
     
-@ebuilder.task(main=True)
+@ebuilder.task()
 async def processes(run: Run):
     data = await run.http.get_offset_paginated(os.path.join(run.config.base_url, "ProcessTypes"), headers=run.headers)
     process_types = ProcessTypes(data, infer_schema_length=None).collect()
@@ -50,20 +50,15 @@ async def processes(run: Run):
     instances = ProcessInstances(data, infer_schema_length=None).collect()
     await run.db.write(instances, 'ebuilder.process_instances', primary_keys=['instance_id'])
     
+def run_pipeline():
+    config = Config(
+        concurrency=10,
+        api_key="c2cb07f243f2434cb3a01898ab363190",
+        base_url="https://api2.e-builder.net/api/v2",
+        username="r.albuja"
+    )
 
-catfacts = Pipeline("Cat Facts")
+    asyncio.run(ebuilder.run(config, raise_errors=True))
 
-
-
-@catfacts.task()
-async def get_some_facts(run: Run, amount: int):
-    await asyncio.gather(*[run.http.get('https://catfact.ninja/facts') for n in range(amount)])
-
-@catfacts.task(main=True)
-async def do_thing(run: Run):
-    tasks = []
-    amount = 1
-    for n in range(5):
-        amount += 1
-        tasks.append(get_some_facts(run, amount)) 
-    await asyncio.gather(*tasks)
+if __name__ == "__main__":
+    run_pipeline()
