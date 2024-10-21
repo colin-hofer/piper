@@ -3,14 +3,34 @@ import time
 import aiohttp
 from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
-from typing import Callable, List, Optional, Any, Dict, Coroutine, TYPE_CHECKING
+from typing import Callable, List, Optional, Any, Dict, Coroutine, Literal, TYPE_CHECKING
 from io import BytesIO
 
-from ..models import RequestLog
+from ..models import PiperLog
+
+METHOD = Literal["GET", "PUT", "POST", "PATCH", "DELETE"]
 
 if TYPE_CHECKING:
     from ..core.run import Run, Config
     from ..logger import Logger
+    
+class RequestLog(PiperLog):
+    __tablename__ = "logs.http_request"
+    run_id: str
+    log_type: str = "HTTP"
+    method: Optional[str] = None
+    status_code: int = None
+    url: Optional[str] = None
+    
+    def finish(self, status_code: int = None, error_message: str = None):
+        self.status_code = status_code
+        if status_code is None:
+            status = "UNKNOWN"
+        elif 200 <= status_code < 300:
+            status = "COMPLETED"
+        else:
+            status = "FAILED"
+        return super().finish(status, error_message)
 
 class HTTPClient:
     config: "Config"
@@ -19,7 +39,6 @@ class HTTPClient:
     def __init__(self, run: "Run"):
         self.run = run
         self.config = run.config
-        self.logger = run.logger
         
         self._semaphore = asyncio.Semaphore(self.config.concurrency)
         self._last_request_time: Optional[float] = None
@@ -59,8 +78,8 @@ class HTTPClient:
         """Generic method to make an HTTP request."""
         async with self._semaphore:  # Enforce concurrency limits
             await self._rate_limit()  # Enforce rate limit
-            http_log = RequestLog(pipeline=self.run.pipeline.name, method=method, url=url, run_id=self.run.id)
-            response = None  # Initialize response to None
+            http_log = RequestLog(run_id=self.run.id, pipeline=self.run.pipeline, method=method, url=url)
+            response = None  # 
             try:
                 async with self.get_session() as session:
                     response = await session.request(method, url, **kwargs)
@@ -69,14 +88,14 @@ class HTTPClient:
                 return await self._handle_response(response, response_type, **kwargs)
             except Exception as e:
                 status_code = response.status if response is not None else 999
-                http_log.finish(status_code, error=e)
+                http_log.finish(status_code, error_message=e)
                 self.run.errors += 1
                 if self.config.raise_errors:
                     raise e
             finally:
-                if http_log.status == "Running":
+                if not http_log.finished:
                     http_log.finish()
-                await self.logger.log_http(http_log)
+                await self.run.db.execute(*http_log.sql_insert())
 
                 
     async def get_offset_paginated(self, url, page_size=1000, data_path="records", **kwargs):

@@ -1,1 +1,1 @@
-from .client import HTTPClient
+from .client import HTTPClient, RequestLog

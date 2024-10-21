@@ -1,18 +1,36 @@
 import asyncpg
 from contextlib import asynccontextmanager
-from typing import List, Optional, Tuple, List, Dict, Union, Any
+from typing import List, Optional, Tuple, List, Dict, Union, Any, Literal, get_args, TYPE_CHECKING
+from pydantic import BaseModel
 import polars as pl
-import logging
 import hashlib
+import asyncio
 from datetime import datetime
 
+from ..logger import LOGGER
+from ..models import PiperLog
+
+if TYPE_CHECKING:
+    from ..core.run import Run
+
+TRANSACTION = Literal["REPLACE", "APPEND", "UPSERT", None]
+
+class TransactionLog(PiperLog):
+    __tablename__ = "logs.db_ops"
+    run_id: str
+    log_type: str = "DB"
+    table: str
+    rows: int = 0
+    transaction: TRANSACTION = "UPSERT"
+    message: str = None
+
 class PostgresDB:
-    def __init__(self, url: str = None, min_connections: int = 1, max_connections: int = 10):
+    def __init__(self, url: str = None, run: "Run" = None, min_connections: int = 1, max_connections: int = 10):
         self.url = url
         self.min_connections = min_connections
         self.max_connections = max_connections
+        self.run = run
         self.pool: Optional[asyncpg.Pool] = None
-        self.logger = logging.getLogger("PostgresDB")
 
     async def __aenter__(self):
         await self.connect()
@@ -161,25 +179,25 @@ class PostgresDB:
     async def create_schema(self, schema: str):
         await self.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
 
-    async def write(self, df: pl.DataFrame, table_name: str, if_exists: str = 'upsert',
+    async def write(self, df: pl.DataFrame, table_name: str, if_exists: TRANSACTION = "UPSERT",
                     chunk_size: int = 10000, primary_keys: Optional[List[str]] = None) -> None:
         
+        log = TransactionLog(pipeline=self.run.pipeline, run_id=self.run.id, table=table_name, transaction=if_exists, rows=len(df))
         df = df.drop_nulls(primary_keys).unique(primary_keys) if primary_keys else df
-        
-        if len(df) == 0:
-            self.logger.warning("Empty DataFrame provided, no data written")
+        if not log.rows:
+            log.finish("UNKNOWN", "Empty dataframe")
+            log.log()
             return
+        if if_exists not in get_args(TRANSACTION):
+            raise ValueError(f"if_exists must be one of {get_args(TRANSACTION)}")
 
-        valid_modes = ('replace', 'append', 'fail', 'upsert')
-        if if_exists not in valid_modes:
-            raise ValueError(f"if_exists must be one of {valid_modes}")
-
-        if if_exists == 'upsert' and not primary_keys:
+        if if_exists == 'UPSERT' and not primary_keys:
             raise ValueError("primary_keys required for upsert mode")
 
         if primary_keys and not all(pk in df.columns for pk in primary_keys):
             missing_keys = set(primary_keys) - set(df.columns)
             raise ValueError(f"Primary keys not found in DataFrame: {missing_keys}")
+
 
         schema, base_table_name = self.parse_table_name(table_name)
         full_table_name = f"{schema+'.' if schema else ''}{base_table_name}"
@@ -188,12 +206,12 @@ class PostgresDB:
             if schema:
                 await self.create_schema(schema)
             if await self.table_exists(schema, base_table_name):
-                if if_exists == 'fail':
-                    raise ValueError(f"Table {full_table_name} already exists")
-                elif if_exists == 'replace':
+                if if_exists is None:
+                    raise ValueError(f"Table {full_table_name} already exists - change if_exists parameter to perform operations on it")
+                elif if_exists == 'REPLACE':
                     await self.drop_table(full_table_name)
                     await self.create_table(full_table_name, df, primary_keys)
-                elif if_exists == 'upsert':
+                elif if_exists == 'UPSERT':
                     temp_table = self.generate_temp_table_name(full_table_name)
                     await self.create_table(temp_table, df)
                     for i in range(0, df.height, chunk_size):
@@ -207,8 +225,13 @@ class PostgresDB:
                     chunk = df.slice(i, chunk_size)
                     await self.insert(chunk, full_table_name)
 
-            self.logger.info(f"Successfully wrote {len(df)} rows to {full_table_name}")
+            log.finish("COMPLETED")
+            await self.execute(*log.sql_insert())
 
         except Exception as e:
-            self.logger.error(f"Error writing to database: {str(e)}")
+            log.finish("FAILED", e)
+            await self.execute(*log.sql_insert())
             raise
+    
+    async def create_model_tables(self, *models: Tuple[PiperLog]):
+        await asyncio.gather(*[self.execute(m.create_table_sql()) for m in models])
