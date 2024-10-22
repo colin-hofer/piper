@@ -1,7 +1,7 @@
-import uuid
 from pydantic import Field
-from typing import TYPE_CHECKING, Optional, List
+from typing import TYPE_CHECKING, Optional, List, Any
 from datetime import datetime
+import asyncio
 from ..models import PiperLog, PiperBase
 from ..database import PostgresDB
 from ..logger import LOGGER
@@ -9,21 +9,48 @@ from ..http import HTTPClient
 
 if TYPE_CHECKING:
     from .pipeline import Pipeline
+    from .task import TaskRun
+    
+DEFAULT_DB = "postgres://colin:1234@localhost:5432/piper"
 
 
 class Config(PiperBase):
-    db_url: str = None
+    """
+    Config is a Pydantic model for configuring the pipeline run.
+    Attributes:
+        db_url (str): The database URL. Defaults to DEFAULT_DB.
+        http_concurrency_limit (int): The limit for HTTP concurrency. Defaults to 10000.
+        http_per_second (int): The limit for HTTP requests per second. Defaults to 10000.
+        raise_errors (bool): Flag to indicate whether to raise exceptions. If False they will be caught and logged where possible. Defaults to False.
+        lock_pipeline (bool): Flag to indicate whether to lock the pipeline during runs to prevent concurrent runs. Defaults to False.
+        log_db (bool): Flag to indicate whether to log to the database. Defaults to True.
+        tasks (List[str]): A list of main tasks to run. If None, all main tasks will run. Defaults to None.
+        
+        username (str): A generic username attribute for use in tasks. Defaults to None.
+        api_key (str): A generic API key attribute for use in tasks. Defaults to None.
+        password (str): A generic password attribute for use in tasks. Defaults to None.
+        base_url (str): A generic base url attribute for use in tasks. Defaults to None.
+    Subclasses can be created to add more attributes that need to be passed to the run.
+    """
+    db_url: str = Field(default=None)
     created_at: datetime = Field(default_factory=datetime.now)
-    concurrency: int = 5
-    rate_limit_per_second: int = 10
+    http_concurrency_limit: int = 10000
+    http_per_second: int = 10000
+    allow_errors: int = None
     raise_errors: bool = False
     lock_pipeline: bool = False
-    tasks: List[str] = None
+    log_db: bool = True
+    tasks: List[str] = []
     
     username: str = None
     api_key: str = None
     password: str = None
     base_url: str = None
+    
+    def model_post_init(self, __context):
+        if not self.db_url:
+            self.log_db = False
+        return super().model_post_init(__context)
     
 
 class Run(PiperLog):
@@ -31,18 +58,39 @@ class Run(PiperLog):
     log_type: str = "MAIN"
     errors: int = 0
     _pipeline: "Pipeline" 
+    _task_queue: list = [] 
+    kwargs: dict = Field(default=None, exclude=True)
     token: str = Field(default=None, exclude=True)
     headers: dict = Field(default=None, exclude=True)
     cookies: dict = Field(default=None, exclude=True)
     config: Config = Field(default_factory=Config, exclude=True)
-    
     db: Optional["PostgresDB"] = Field(default=None, exclude=True)
     http: Optional["HTTPClient"] = Field(default=None, exclude=True)
+    task_runs: List["TaskRun"] = Field(default=[], exclude=True)
+    opted_tasks: List[Any] = Field(default=[], exclude=True)
     
     def model_post_init(self, __context):
         if self.http is None:
             self.http = HTTPClient(self)
         if self.config.db_url:
             self.db = PostgresDB(self.config.db_url, self)
-        self.log()
         return super().model_post_init(__context)
+    
+    async def gather(self, *tasks):
+        gathered_tasks = asyncio.gather(*tasks)
+        self._task_queue.append(gathered_tasks)  # Track this set of tasks
+        return await gathered_tasks
+
+    async def create_model_tables(self, *models):
+        if self.config.log_db:
+            await self.db.create_model_tables(*models)
+            
+    async def upsert_log(self, obj: PiperLog):
+        if self.config.log_db:
+            await self.db.upsert_obj(obj)
+            
+    async def insert_log(self, obj: PiperLog):
+        if self.config.log_db:
+            await self.db.insert_obj(obj)
+            
+     

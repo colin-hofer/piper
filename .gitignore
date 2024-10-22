@@ -3,5 +3,5 @@ test.py
 .venv
 poetry.lock
 .DS_Store
-testing
-preservica.py
+tests
+*.xml

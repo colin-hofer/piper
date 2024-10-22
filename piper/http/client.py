@@ -12,17 +12,34 @@ METHOD = Literal["GET", "PUT", "POST", "PATCH", "DELETE"]
 
 if TYPE_CHECKING:
     from ..core.run import Run, Config
-    from ..logger import Logger
-    
+
 class RequestLog(PiperLog):
+    """
+    A class to log HTTP request details.
+
+    Attributes:
+        run_id (str): The ID of the run.
+        log_type (str): The type of log, default is "HTTP".
+        method (Optional[str]): The HTTP method used.
+        status_code (int): The HTTP status code.
+        url (Optional[str]): The URL of the request.
+    """
     __tablename__ = "logs.http_request"
     run_id: str
     log_type: str = "HTTP"
     method: Optional[str] = None
     status_code: int = None
+    task: Optional[str] = None
     url: Optional[str] = None
     
     def finish(self, status_code: int = None, error_message: str = None):
+        """
+        Finish the log entry with a status code and optional error message.
+
+        Args:
+            status_code (int, optional): The HTTP status code.
+            error_message (str, optional): The error message if any.
+        """
         self.status_code = status_code
         if status_code is None:
             status = "UNKNOWN"
@@ -33,20 +50,35 @@ class RequestLog(PiperLog):
         return super().finish(status, error_message)
 
 class HTTPClient:
+    """
+    A class to handle HTTP requests with rate limiting and logging.
+
+    Attributes:
+        log_request_starts (bool): Whether to log the start of requests.
+        config (Config): The configuration object.
+    """
+    log_request_starts: bool = False
     config: "Config"
-    logger: "Logger"
-    
+
     def __init__(self, run: "Run"):
+        """
+        Initialize the HTTPClient.
+
+        Args:
+            run (Run): The run object containing configuration and state.
+        """
         self.run = run
         self.config = run.config
-        
-        self._semaphore = asyncio.Semaphore(self.config.concurrency)
+        self._semaphore = asyncio.Semaphore(self.config.http_concurrency_limit)
         self._last_request_time: Optional[float] = None
         self._rate_limit_lock = asyncio.Lock()
         self._session = None
-        
+
     @asynccontextmanager
     async def get_session(self):
+        """
+        Get an aiohttp session, creating one if it doesn't exist.
+        """
         if self._session is None:
             async with aiohttp.ClientSession() as session:
                 self._session = session
@@ -58,31 +90,71 @@ class HTTPClient:
             yield self._session
 
     async def _rate_limit(self):
-        """Ensure that requests respect the rate limit."""
-        if self.config.rate_limit_per_second is not None:
+        """
+        Ensure that requests respect the rate limit.
+        """
+        if self.config.http_per_second is not None:
             async with self._rate_limit_lock:
                 if self._last_request_time is not None:
-                    # Calculate the minimum time between requests (in seconds)
-                    min_interval = 1 / self.config.rate_limit_per_second
+                    min_interval = 1 / self.config.http_per_second
                     elapsed = time.monotonic() - self._last_request_time
-
-                    # If requests are happening too fast, wait for the remaining time
                     if elapsed < min_interval:
                         wait_time = min_interval - elapsed
                         await asyncio.sleep(wait_time)
-
-                # Update the timestamp to the current time after waiting
                 self._last_request_time = time.monotonic()
 
-    async def request(self, method: str, url: str, response_type: str = "json", **kwargs) -> Dict[str, Any]:
-        """Generic method to make an HTTP request."""
-        async with self._semaphore:  # Enforce concurrency limits
-            await self._rate_limit()  # Enforce rate limit
-            http_log = RequestLog(run_id=self.run.id, pipeline=self.run.pipeline, method=method, url=url)
-            response = None  # 
+    async def request(
+        self, 
+        method: METHOD, 
+        url: str, 
+        response_type: str = "json", 
+        params: Optional[Dict[str, str]] = None,
+        data: Optional[Any] = None,
+        json: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
+        cookies: Optional[Dict[str, str]] = None,
+        auth: Optional[aiohttp.BasicAuth] = None,
+        allow_redirects: bool = True,
+        timeout: Optional[aiohttp.ClientTimeout] = None,
+        **kwargs: Any
+    ) -> Any:
+        """
+        Make an HTTP request.
+
+        Args:
+            method (METHOD): The HTTP method to use (e.g., "GET", "POST").
+            url (str): The URL to request.
+            response_type (str, optional): The expected response type. Defaults to "json".
+            params (Optional[Dict[str, str]], optional): The query parameters to include in the request. Defaults to None.
+            data (Optional[Any], optional): The data to include in the request body. Defaults to None.
+            json (Optional[Dict[str, Any]], optional): The JSON data to include in the request body. Defaults to None.
+            headers (Optional[Dict[str, str]], optional): The headers to include in the request. Defaults to None.
+            cookies (Optional[Dict[str, str]], optional): The cookies to include in the request. Defaults to None.
+            auth (Optional[aiohttp.BasicAuth], optional): The authentication information. Defaults to None.
+            allow_redirects (bool, optional): Whether to allow redirects. Defaults to True.
+            timeout (Optional[aiohttp.ClientTimeout], optional): The request timeout. Defaults to None.
+            **kwargs (Any): Additional arguments to pass to the request method.
+
+        Returns:
+            Any: The response data, type depends on response_type.
+        """
+        async with self._semaphore:
+            await self._rate_limit()
+            http_log = RequestLog(
+                run_id=self.run.id,
+                pipeline=self.run.pipeline,
+                method=method,
+                url=url,
+                write_db=self.run.config.log_db,
+                log_init=self.log_request_starts,
+            )
+            response = None
             try:
                 async with self.get_session() as session:
-                    response = await session.request(method, url, **kwargs)
+                    response = await session.request(
+                        method, url, params=params, data=data, json=json, headers=headers, 
+                        cookies=cookies, auth=auth, allow_redirects=allow_redirects, timeout=timeout, **kwargs
+                    )
                 response.raise_for_status()
                 http_log.finish(response.status)
                 return await self._handle_response(response, response_type, **kwargs)
@@ -95,10 +167,20 @@ class HTTPClient:
             finally:
                 if not http_log.finished:
                     http_log.finish()
-                await self.run.db.execute(*http_log.sql_insert())
+                await self.run.insert_log(http_log)
 
-                
-    async def get_offset_paginated(self, url, page_size=1000, data_path="records", **kwargs):
+    async def get_offset_paginated(self, url, page_size=1000, data_path="records", **kwargs) -> List[Any]:
+        """
+        Get data from a paginated endpoint using offset pagination.
+
+        Args:
+            url (str): The URL to request.
+            page_size (int, optional): The number of records per page. Defaults to 1000.
+            data_path (str, optional): The path to the data in the response. Defaults to "records".
+
+        Returns:
+            List[Dict[str, Any]]: The aggregated data from all pages.
+        """
         all_data = []
         offset = 0
         params = kwargs.get('params', {}).copy()
@@ -112,8 +194,20 @@ class HTTPClient:
                 break
             offset += page_size
         return all_data
-                
+
     async def _handle_response(self, response: aiohttp.ClientResponse, response_type: str, chunk_size: int = 1024, to_file: str = None, **kwargs):
+        """
+        Handle the HTTP response based on the expected response type.
+
+        Args:
+            response (aiohttp.ClientResponse): The HTTP response.
+            response_type (str): The expected response type.
+            chunk_size (int, optional): The chunk size for file downloads. Defaults to 1024.
+            to_file (str, optional): The file path to save the response to. Defaults to None.
+
+        Returns:
+            Any: The processed response data.
+        """
         if response_type == 'json':
             return await response.json()
         elif response_type == 'text':
@@ -125,20 +219,84 @@ class HTTPClient:
             return to_file
         else:
             raise ValueError(f"Unsupported response type: {response_type}")
-    
-    async def get(self, url: str, **kwargs) -> Dict[str, Any]:
-        """Send a GET request."""
-        return await self.request("GET", url, **kwargs)
 
-    async def post(self, url: str, **kwargs) -> Dict[str, Any]:
-        """Send a POST request."""
-        return await self.request("POST", url, **kwargs)
+    async def get(self, url: str, response_type: str = "json", **kwargs) -> Any:
+        """
+        Send a GET request.
 
-    async def put(self, url: str, **kwargs) -> Dict[str, Any]:
-        """Send a PUT request."""
-        return await self.request("PUT", url, **kwargs)
+        Args:
+            url (str): The URL to request.
+            response_type (str, optional): The expected response type. Defaults to "json".
+            headers (Optional[Dict[str, str]], optional): The headers to include in the request.
+            params (Optional[Dict[str, str]], optional): The query parameters to include in the request.
+            cookies (Optional[Dict[str, str]], optional): The cookies to include in the request.
+            auth (Optional[aiohttp.BasicAuth], optional): The authentication information.
+            allow_redirects (bool, optional): Whether to allow redirects. Defaults to True.
+            timeout (Optional[aiohttp.ClientTimeout], optional): The request timeout.
+            **kwargs: Additional arguments to pass to the request method.
 
-    async def delete(self, url: str, **kwargs) -> Dict[str, Any]:
-        """Send a DELETE request."""
-        return await self.request("DELETE", url, **kwargs)
+        Returns:
+            Any: The response data, type depends on response_type.
+        """
+        return await self.request("GET", url, response_type=response_type, **kwargs)
 
+    async def post(self, url: str, response_type: str = "json", **kwargs) -> Any:
+        """
+        Send a POST request.
+
+        Args:
+            url (str): The URL to request.
+            response_type (str, optional): The expected response type. Defaults to "json".
+            headers (Optional[Dict[str, str]], optional): The headers to include in the request.
+            data (Optional[Any], optional): The data to include in the request body.
+            json (Optional[Dict[str, Any]], optional): The JSON data to include in the request body.
+            cookies (Optional[Dict[str, str]], optional): The cookies to include in the request.
+            auth (Optional[aiohttp.BasicAuth], optional): The authentication information.
+            allow_redirects (bool, optional): Whether to allow redirects. Defaults to True.
+            timeout (Optional[aiohttp.ClientTimeout], optional): The request timeout.
+            **kwargs: Additional arguments to pass to the request method.
+
+        Returns:
+            Any: The response data, type depends on response_type.
+        """
+        return await self.request("POST", url, response_type=response_type, **kwargs)
+
+    async def put(self, url: str, response_type: str = "json", **kwargs) -> Any:
+        """
+        Send a PUT request.
+
+        Args:
+            url (str): The URL to request.
+            response_type (str, optional): The expected response type. Defaults to "json".
+            headers (Optional[Dict[str, str]], optional): The headers to include in the request.
+            data (Optional[Any], optional): The data to include in the request body.
+            json (Optional[Dict[str, Any]], optional): The JSON data to include in the request body.
+            cookies (Optional[Dict[str, str]], optional): The cookies to include in the request.
+            auth (Optional[aiohttp.BasicAuth], optional): The authentication information.
+            allow_redirects (bool, optional): Whether to allow redirects. Defaults to True.
+            timeout (Optional[aiohttp.ClientTimeout], optional): The request timeout.
+            **kwargs: Additional arguments to pass to the request method.
+
+        Returns:
+            Any: The response data, type depends on response_type.
+        """
+        return await self.request("PUT", url, response_type=response_type, **kwargs)
+
+    async def delete(self, url: str, response_type: str = "json", **kwargs) -> Any:
+        """
+        Send a DELETE request.
+
+        Args:
+            url (str): The URL to request.
+            response_type (str, optional): The expected response type. Defaults to "json".
+            headers (Optional[Dict[str, str]], optional): The headers to include in the request.
+            cookies (Optional[Dict[str, str]], optional): The cookies to include in the request.
+            auth (Optional[aiohttp.BasicAuth], optional): The authentication information.
+            allow_redirects (bool, optional): Whether to allow redirects. Defaults to True.
+            timeout (Optional[aiohttp.ClientTimeout], optional): The request timeout.
+            **kwargs: Additional arguments to pass to the request method.
+
+        Returns:
+            Any: The response data, type depends on response_type.
+        """
+        return await self.request("DELETE", url, response_type=response_type, **kwargs)

@@ -7,7 +7,7 @@ import uuid
 if TYPE_CHECKING:
     from .database import PostgresDB
 
-STATUS = Literal["RUNNING", "COMPLETED", "FAILED", "UNKNOWN"]
+STATUS = Literal["RUNNING", "COMPLETED", "FAILED", "UNKNOWN", "PARTIAL"]
 
 class Color:
     BLUE = "\033[34m"
@@ -25,7 +25,8 @@ STATUS_COLOR = {
     "RUNNING": f"{Color.YELLOW}RUNNING{Color.R}",
     "COMPLETED": f"{Color.GREEN}COMPLETED{Color.R}",
     "FAILED": f"{Color.RED}FAILED{Color.R}",
-    "UNKNOWN": f"{Color.MAGENTA}UNKNOWN{Color.R}"
+    "UNKNOWN": f"{Color.MAGENTA}UNKNOWN{Color.R}",
+    "PARTIAL": f"{Color.MAGENTA}PARTIAL{Color.R}"
 }
 
 TYPE_COLOR = {
@@ -63,8 +64,14 @@ class PiperLog(PiperBase):
     duration: float = None
     status: STATUS = "RUNNING"
     error_message: Optional[str] = None
-    task: Optional[str] = None
     finished: bool = Field(default=False, exclude=True)
+    write_db: bool = Field(default=True, exclude=True)
+    log_init: bool = Field(default=True, exclude=True)
+    
+    def model_post_init(self, __context):
+        if self.log_init:
+            self.log()
+        return super().model_post_init(__context)
 
     def finish(self, status: STATUS, error_message = None):
         if not self.finished:
@@ -128,6 +135,7 @@ class PiperLog(PiperBase):
             str(data['status_code']) if 'status_code' in data else None,
             f"{Color.GREEN}{data['duration']:.2f}s{Color.R}" if 'duration' in data else None,
             f"{Color.GRAY}{data['url']}{Color.R}" if 'url' in data else None,
+            f"{data['errors']} errors" if data.get('errors') else None,
             data.get('error_message') or data.get('message')
         ]
         log_method = getattr(LOGGER, 'error' if data['status'] == 'FAILED' else 'info')

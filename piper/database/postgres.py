@@ -18,6 +18,7 @@ TRANSACTION = Literal["REPLACE", "APPEND", "UPSERT", None]
 class TransactionLog(PiperLog):
     __tablename__ = "logs.db_ops"
     run_id: str
+    task: Optional[str] = None
     log_type: str = "DB"
     table: str
     rows: int = 0
@@ -25,6 +26,8 @@ class TransactionLog(PiperLog):
     message: str = None
 
 class PostgresDB:
+    log_transaction_start: bool = False
+    
     def __init__(self, url: str = None, run: "Run" = None, min_connections: int = 1, max_connections: int = 10):
         self.url = url
         self.min_connections = min_connections
@@ -62,6 +65,14 @@ class PostgresDB:
     async def execute(self, sql: str, params: Any = None) -> str:
         async with self.get_connection() as conn:
             return await conn.execute(sql, *params) if params else await conn.execute(sql)
+        
+    async def upsert_obj(self, obj: "PiperLog"):
+        if obj.write_db:
+            await self.execute(*obj.sql_upsert())
+        
+    async def insert_obj(self, obj: "PiperLog"):
+        if obj.write_db:
+            await self.execute(*obj.sql_insert())
 
     async def query(self, 
                     sql: str, 
@@ -182,7 +193,7 @@ class PostgresDB:
     async def write(self, df: pl.DataFrame, table_name: str, if_exists: TRANSACTION = "UPSERT",
                     chunk_size: int = 10000, primary_keys: Optional[List[str]] = None) -> None:
         
-        log = TransactionLog(pipeline=self.run.pipeline, run_id=self.run.id, table=table_name, transaction=if_exists, rows=len(df))
+        log = TransactionLog(pipeline=self.run.pipeline, run_id=self.run.id, table=table_name, transaction=if_exists, rows=len(df), log_init=self.log_transaction_start)
         df = df.drop_nulls(primary_keys).unique(primary_keys) if primary_keys else df
         if not log.rows:
             log.finish("UNKNOWN", "Empty dataframe")
