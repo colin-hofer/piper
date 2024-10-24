@@ -1,3 +1,3 @@
 from .pipeline import Pipeline
-from .task import Task
+from .task import TaskType, AsyncTask, SyncTask
 from .run import Run, Config

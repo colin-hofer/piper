@@ -1,14 +1,11 @@
 import asyncpg
-from contextlib import asynccontextmanager
-from typing import List, Optional, Tuple, List, Dict, Union, Any, Literal, get_args, TYPE_CHECKING
-from pydantic import BaseModel
-import polars as pl
 import hashlib
-import asyncio
+import polars as pl
+from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import List, Optional, Tuple, List, Dict, Union, Any, Literal, get_args, TYPE_CHECKING
 
-from ..logger import LOGGER
-from ..models import PiperLog
+from ..core.models import PiperLog
 
 if TYPE_CHECKING:
     from ..core.run import Run
@@ -245,4 +242,9 @@ class PostgresDB:
             raise
     
     async def create_model_tables(self, *models: Tuple[PiperLog]):
-        await asyncio.gather(*[self.execute(m.create_table_sql()) for m in models])
+        for m in models:
+            schema = m.__tablename__.split('.')[0]
+            if schema:
+                await self.create_schema(schema)
+            await self.execute(m.create_table_sql())
+                

@@ -1,12 +1,11 @@
 import asyncio
 import time
 import aiohttp
-from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
-from typing import Callable, List, Optional, Any, Dict, Coroutine, Literal, TYPE_CHECKING
-from io import BytesIO
+from typing import List, Optional, Any, Dict, Literal, TYPE_CHECKING
 
-from ..models import PiperLog
+from ..core.exceptions import ErrorThresholdExceeded
+from ..core.models import PiperLog
 
 METHOD = Literal["GET", "PUT", "POST", "PATCH", "DELETE"]
 
@@ -25,6 +24,7 @@ class RequestLog(PiperLog):
         url (Optional[str]): The URL of the request.
     """
     __tablename__ = "logs.http_request"
+    retries: int = 0
     run_id: str
     log_type: str = "HTTP"
     method: Optional[str] = None
@@ -69,6 +69,7 @@ class HTTPClient:
         """
         self.run = run
         self.config = run.config
+        self.logger = run.logger
         self._semaphore = asyncio.Semaphore(self.config.http_concurrency_limit)
         self._last_request_time: Optional[float] = None
         self._rate_limit_lock = asyncio.Lock()
@@ -80,7 +81,7 @@ class HTTPClient:
         Get an aiohttp session, creating one if it doesn't exist.
         """
         if self._session is None:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(verify_ssl=False)) as session:
                 self._session = session
                 try:
                     yield self._session
@@ -143,31 +144,41 @@ class HTTPClient:
             http_log = RequestLog(
                 run_id=self.run.id,
                 pipeline=self.run.pipeline,
+                logger=self.logger,
                 method=method,
                 url=url,
                 write_db=self.run.config.log_db,
-                log_init=self.log_request_starts,
+                log_init=self.log_request_starts,   
             )
             response = None
-            try:
-                async with self.get_session() as session:
-                    response = await session.request(
-                        method, url, params=params, data=data, json=json, headers=headers, 
-                        cookies=cookies, auth=auth, allow_redirects=allow_redirects, timeout=timeout, **kwargs
-                    )
-                response.raise_for_status()
-                http_log.finish(response.status)
-                return await self._handle_response(response, response_type, **kwargs)
-            except Exception as e:
-                status_code = response.status if response is not None else 999
-                http_log.finish(status_code, error_message=e)
-                self.run.errors += 1
-                if self.config.raise_errors:
+            retries = self.config.http_retries
+            for attempt in range(retries + 1):
+                try:
+                    async with self.get_session() as session:
+                        response = await session.request(
+                            method, url, params=params, data=data, json=json, headers=headers, 
+                            cookies=cookies, auth=auth, allow_redirects=allow_redirects, timeout=timeout, **kwargs
+                        )
+                    response.raise_for_status()
+                    http_log.finish(response.status)
+                    return await self._handle_response(response, response_type, **kwargs)
+                except aiohttp.ClientResponseError as e:
+                    status_code = e.status
+                    http_log.finish(status_code, error_message=e)
+                    self.run.error_increment()
+                    if attempt < retries:
+                        http_log.retries += 1
+                        await asyncio.sleep(self.config.http_retry_backoff * (2 ** attempt))
+                    else:
+                        if self.config.raise_all:
+                            raise e
+                except ErrorThresholdExceeded as e:
+                    http_log.finish(status_code=response.status, error_message=e)
                     raise e
-            finally:
-                if not http_log.finished:
-                    http_log.finish()
-                await self.run.insert_log(http_log)
+                finally:
+                    if not http_log.finished:
+                        http_log.finish()
+                    await self.run.upsert_log(http_log)
 
     async def get_offset_paginated(self, url, page_size=1000, data_path="records", **kwargs) -> List[Any]:
         """

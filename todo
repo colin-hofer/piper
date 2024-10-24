@@ -1,3 +1,2 @@
-Remove id from logs.http_request 
 Prevent pipeline concurrency for same config inputs
-Database transaction logging
+Custom exceptions

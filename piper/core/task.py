@@ -4,7 +4,8 @@ from datetime import datetime
 import inspect
 import asyncio
 from .run import Run
-from ..models import PiperLog
+from .exceptions import ErrorThresholdExceeded
+from .models import PiperLog
 
 if TYPE_CHECKING:
     from ..database import PostgresDB
@@ -18,7 +19,7 @@ class TaskRun(PiperLog):
     run_id: str
 
 
-class Task:
+class BaseTask:
     def __init__(
         self,
         pipeline: "Pipeline",
@@ -32,6 +33,7 @@ class Task:
     ):
         self.func = func
         self.pipeline = pipeline
+        self.logger = pipeline.logger
         self.name = name or func.__name__
         self.fname = func.__name__
         self.run_first = run_first
@@ -42,7 +44,6 @@ class Task:
         self.last_run: Optional[datetime] = None  
         sig = inspect.signature(self.func)
         self.expects_run = 'run' in sig.parameters
-        self.is_async = asyncio.iscoroutinefunction(self.func)  # Check if the function is async
 
     def __eq__(self, other):
         if isinstance(other, str):
@@ -53,41 +54,82 @@ class Task:
             return other.task == self.name
         return False
     
+    def _parse_args(self, *args: Any, **kwargs: Any) -> tuple[Optional[Run], tuple, dict]:
+        if args and isinstance(args[0], Run):
+            run = args[0]
+            if not self.expects_run:
+                args = args[1:]
+        elif 'run' in kwargs and isinstance(kwargs['run'], Run):
+            run = kwargs['run']
+            if not self.expects_run:
+                kwargs.pop('run')
+        else:
+            self.logger.debug(f"Task {self.name} is missing a Run object, using Pipeline.default_run")
+            run = self.pipeline.default_run
+        return run, args, kwargs
+    
+    async def execute(self, *args, **kwargs):
+        raise NotImplementedError
+
+    async def run_at_interval(self, run: Run):
+        while True:
+            if self.interval_minutes:
+                await asyncio.sleep(self.interval_minutes * 60)
+                await self.execute(run)
+
+
+class AsyncTask(BaseTask):
+
+    async def execute(self, *args, **kwargs):
+        return await self(*args, **kwargs)
+    
     async def __call__(self, *args, **kwargs):
         run, args, kwargs = self._parse_args(*args, **kwargs)
-        task_run = TaskRun(run_id=run.id, pipeline=run.pipeline, task=self.name, write_db=run.config.log_db)
+        task_run = TaskRun(run_id=run.id, pipeline=run.pipeline, logger=self.logger, task=self.name, write_db=run.config.log_db)
         await run.upsert_log(task_run)
         try:
-            if self.is_async:
-                result = await self.func(*args, **kwargs)
-            else:
-                result = self.func(*args, **kwargs)
+            result = await self.func(*args, **kwargs)
             task_run.finish("COMPLETED")
             self.last_run = task_run.end_time
             return result
         except Exception as e:
             task_run.finish("FAILED", e)
-            run.errors += 1
-            if run.config.raise_errors:
+            run.error_increment()
+            if isinstance(e, ErrorThresholdExceeded) or run.config.raise_all:
                 raise e
         finally:
             if not task_run.finished:
                 task_run.finish("FAILED")
             run.task_runs.append(task_run)
-            await run.upsert_log(task_run) 
-
-    def _parse_args(self, *args: Any, **kwargs: Any) -> tuple[Optional[Run], tuple, dict]:
-        run = kwargs.pop('run', None) if kwargs else (args[0] if args and isinstance(args[0], Run) else None)
-        if run:
-            args = args[1:] if args and isinstance(args[0], Run) else args
-        else:
-            run = self.pipeline.default_run
-        if self.expects_run:
-            args = (run, *args)
-        return run, args, kwargs
+            await run.upsert_log(task_run)
     
-    async def run_at_interval(self, run: Run):
-        while True:
-            if self.interval_minutes:
-                await asyncio.sleep(self.interval_minutes * 60)
-                await self(run)
+
+class SyncTask(BaseTask):
+
+    async def execute(self, *args, **kwargs):
+        return self(*args, **kwargs)
+
+    def __call__(self, *args, **kwargs):
+        run, args, kwargs = self._parse_args(*args, **kwargs)
+        task_run = TaskRun(run_id=run.id, logger=self.logger, pipeline=run.pipeline, task=self.name, write_db=run.config.log_db)
+        if run.config.log_db and run.log_queue is not None:
+            run.log_queue.put_nowait(task_run)
+        try:
+            result = self.func(*args, **kwargs)
+            task_run.finish("COMPLETED")
+            self.last_run = task_run.end_time
+            return result
+        except Exception as e:
+            task_run.finish("FAILED", e)
+            run.error_increment()
+            if run.config.raise_all:
+                raise e
+            raise ErrorThresholdExceeded from e
+        finally:
+            if not task_run.finished:
+                task_run.finish("FAILED")
+            run.task_runs.append(task_run)
+            if run.config.log_db and run.log_queue is not None:
+                run.log_queue.put_nowait(task_run)
+    
+TaskType = Union[SyncTask, AsyncTask]

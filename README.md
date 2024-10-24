@@ -1,4 +1,11 @@
-# Piper
+```
+██████╗ ██╗██████╗ ███████╗██████╗ 
+██╔══██╗██║██╔══██╗██╔════╝██╔══██╗
+██████╔╝██║██████╔╝█████╗  ██████╔╝
+██╔═══╝ ██║██╔═══╝ ██╔══╝  ██╔══██╗
+██║     ██║██║     ███████╗██║  ██║
+╚═╝     ╚═╝╚═╝     ╚══════╝╚═╝  ╚═╝
+```
 
 Piper is a lightweight data pipeline framework that leverages asynchronous functions, detailed logging, and provides useful tools for managing HTTP requests, token refreshes, and database operations from within pipelines. It is designed to streamline data workflows, making it ideal for data scientists, analysts, and engineers.
 
@@ -7,7 +14,7 @@ Piper is a lightweight data pipeline framework that leverages asynchronous funct
 - **Asynchronous Pipelines**: Define and run tasks asynchronously to optimize performance.
 - **Detailed Logging**: Comprehensive logging for monitoring and debugging.
 - **HTTP Client**: Built-in HTTP client with rate limiting and logging.
-- **Database Operations**: Robust support for database operations, including upserts and transactions.
+- **Database Operations**: Built-in database client for Postgres with database operations with support for dataframes
 
 <!-- ## Installation
 
@@ -94,7 +101,23 @@ if __name__ == "__main__":
     )
     my_pipeline(config)
 ```
+## Advanced Configuration
 
+Piper allows for advanced configuration through the `Config` class. You can customize various aspects of the pipeline, such as database URL, HTTP concurrency limits, and more:
+
+```python
+from piper.run import Config
+
+config = Config(
+    db_url="postgres://user:password@localhost:5432/mydatabase",
+    http_concurrency_limit=50,
+    http_per_second=20,
+    raise_errors=True,
+    lock_pipeline=True,
+    tasks=["fetch_data", "fetch_processes"]
+)
+```
+<!-- 
 ### Database Operations
 
 Piper provides robust support for database operations, including upserts and transactions. Here's an example of how to use Piper to write data to a PostgreSQL database:
@@ -142,23 +165,6 @@ import asyncio
 asyncio.run(fetch_data())
 ```
 
-## Advanced Configuration
-
-Piper allows for advanced configuration through the `Config` class. You can customize various aspects of the pipeline, such as database URL, HTTP concurrency limits, and more:
-
-```python
-from piper.run import Config
-
-config = Config(
-    db_url="postgres://user:password@localhost:5432/mydatabase",
-    http_concurrency_limit=50,
-    http_per_second=20,
-    raise_errors=True,
-    lock_pipeline=True,
-    tasks=["fetch_data", "fetch_processes"]
-)
-```
-
 ## Logging and Monitoring
 
 Piper provides extensive logging and monitoring capabilities to help you track the execution of your pipelines and tasks. Logs are stored in the database and can be queried for analysis:
@@ -182,7 +188,7 @@ This project is licensed under the MIT License. See the [LICENSE](LICENSE) file 
 
 ## Contact
 
-For any questions or feedback, please open an issue on our [GitHub repository](https://github.com/yourusername/piper).
+For any questions or feedback, please open an issue on our [GitHub repository](https://github.com/yourusername/piper). -->
 <!-- 
 ## Use Cases
 

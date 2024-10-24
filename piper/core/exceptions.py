@@ -1,0 +1,5 @@
+
+
+class ErrorThresholdExceeded(Exception):
+    pass
+
