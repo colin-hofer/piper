@@ -43,12 +43,13 @@ class PiperLog(PiperBase):
         self.logger.log_obj(self)
             
     def sql_upsert(self) -> tuple[str, list]:
+        table_name = self.__tablename__
         serialized_data = self.model_dump(exclude_none=True)
         columns = ", ".join([f'"{field}"' for field in serialized_data.keys()])
         placeholders = ", ".join([f"${i+1}" for i in range(len(serialized_data))])
         update_set_clause = ", ".join([f'"{field}" = EXCLUDED."{field}"' for field in serialized_data.keys() if field != 'id'])
         sql = f"""
-        INSERT INTO {self.__tablename__} ({columns})
+        INSERT INTO {table_name} ({columns})
         VALUES ({placeholders})
         ON CONFLICT ("id") DO UPDATE
         SET {update_set_clause};
@@ -56,18 +57,50 @@ class PiperLog(PiperBase):
         return sql, list(serialized_data.values())
 
     def sql_insert(self) -> tuple[str, list]:
+        table_name = self.__tablename__
         serialized_data = self.model_dump(exclude_none=True)
         columns = ", ".join([f'"{field}"' for field in serialized_data.keys()])
         placeholders = ", ".join([f"${i+1}" for i in range(len(serialized_data))])
         sql = f"""
-        INSERT INTO {self.__tablename__} ({columns})
+        INSERT INTO {table_name} ({columns})
+        VALUES ({placeholders});
+        """
+        return sql, list(serialized_data.values())
+    
+    def sqlite_upsert(self, with_schema: bool = True) -> tuple[str, list]:
+        """Generates an SQL upsert (insert or update on conflict) for SQLite."""
+        table_name = self.__tablename__.split('.')[-1]
+        serialized_data = self.model_dump(exclude_none=True)
+        
+        columns = ", ".join([f'"{field}"' for field in serialized_data.keys()])
+        placeholders = ", ".join(["?" for _ in serialized_data])
+        update_set_clause = ", ".join([f'"{field}" = excluded."{field}"' for field in serialized_data.keys() if field != 'id'])
+
+        sql = f"""
+        INSERT INTO {table_name} ({columns})
+        VALUES ({placeholders})
+        ON CONFLICT ("id") DO UPDATE
+        SET {update_set_clause};
+        """
+        return sql, list(serialized_data.values())
+    
+    def sqlite_insert(self, with_schema: bool = True) -> tuple[str, list]:
+        """Generates an SQL insert for SQLite."""
+        table_name = self.__tablename__.split('.')[-1]
+        serialized_data = self.model_dump(exclude_none=True)
+        
+        columns = ", ".join([f'"{field}"' for field in serialized_data.keys()])
+        placeholders = ", ".join(["?" for _ in serialized_data])
+        
+        sql = f"""
+        INSERT INTO {table_name} ({columns})
         VALUES ({placeholders});
         """
         return sql, list(serialized_data.values())
 
     @classmethod
-    def create_table_sql(cls) -> str:
-        columns = []
+    def sql_columns(cls) -> dict:
+        columns = {}
         for field_name, field in cls.model_fields.items():
             if field.exclude:
                 continue  
@@ -78,7 +111,5 @@ class PiperLog(PiperBase):
                 column_type = "REAL"
             elif field.annotation == datetime:
                 column_type = "TIMESTAMP"
-            columns.append(f'"{field_name}" {column_type}{" PRIMARY KEY" if field_name == "id" else ""}')
-        return f'CREATE TABLE IF NOT EXISTS {cls.__tablename__} ({", ".join(columns)});'
-
-        
+            columns[field_name] = f'{column_type}{" PRIMARY KEY" if field_name == "id" else ""}'
+        return columns

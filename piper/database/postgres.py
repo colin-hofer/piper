@@ -1,28 +1,18 @@
 import asyncpg
 import hashlib
+import asyncio
 import polars as pl
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import List, Optional, Tuple, List, Dict, Union, Any, Literal, get_args, TYPE_CHECKING
+from typing import List, Optional, Tuple, List, Dict, Union, Any, Literal, get_args, AsyncGenerator, TYPE_CHECKING
 
-from ..core.models import PiperLog
+from .base import TransactionLog, BaseDB, TRANSACTION
 
 if TYPE_CHECKING:
     from ..core.run import Run
+    from ..core.models import PiperLog
 
-TRANSACTION = Literal["REPLACE", "APPEND", "UPSERT", None]
-
-class TransactionLog(PiperLog):
-    __tablename__ = "logs.db_ops"
-    run_id: str
-    task: Optional[str] = None
-    log_type: str = "DB"
-    table: str
-    rows: int = 0
-    transaction: TRANSACTION = "UPSERT"
-    message: str = None
-
-class PostgresDB:
+class Postgres(BaseDB):
     log_transaction_start: bool = False
     
     def __init__(self, url: str = None, run: "Run" = None, min_connections: int = 1, max_connections: int = 10):
@@ -31,13 +21,6 @@ class PostgresDB:
         self.max_connections = max_connections
         self.run = run
         self.pool: Optional[asyncpg.Pool] = None
-
-    async def __aenter__(self):
-        await self.connect()
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        await self.close()
 
     async def connect(self):
         if not self.pool:
@@ -53,7 +36,7 @@ class PostgresDB:
             self.pool = None
 
     @asynccontextmanager
-    async def get_connection(self):
+    async def get_connection(self) -> AsyncGenerator[asyncpg.Connection, None]:
         if not self.pool:
             await self.connect()
         async with self.pool.acquire() as conn:
@@ -74,7 +57,8 @@ class PostgresDB:
     async def query(self, 
                     sql: str, 
                     params: Optional[Union[List, Dict]] = None, 
-                    as_polars: bool = False
+                    as_polars: bool = False,
+                    raw_response: bool = False
                    ) -> Union[List[Dict[str, Any]], pl.DataFrame]:
         async with self.get_connection() as conn:
             if isinstance(params, dict):
@@ -83,10 +67,15 @@ class PostgresDB:
                 results = await conn.fetch(sql, *params)
             else:
                 results = await conn.fetch(sql)
-            
+            if raw_response:
+                return results
             data = [dict(row) for row in results]
-            
             return pl.DataFrame(data) if as_polars else data
+        
+    async def table(self, table_name: str, as_polars: bool = False) -> Union[List[Dict[str, Any]], pl.DataFrame]:
+        sql = f"SELECT * FROM {table_name}"
+        return await self.query(sql, as_polars=as_polars)
+        
 
     @staticmethod
     def get_sql_type(pl_dtype):
@@ -118,11 +107,6 @@ class PostgresDB:
             pl.Object: "JSONB"
         }
         return type_mapping.get(pl_dtype, "TEXT")
-    
-    @staticmethod
-    def parse_table_name(full_table_name: str) -> Tuple[Optional[str], str]:
-        parts = full_table_name.split('.')
-        return (parts[0], parts[1]) if len(parts) == 2 else (None, parts[0])
 
     @classmethod
     def generate_temp_table_name(cls, table_name) -> str:
@@ -190,7 +174,7 @@ class PostgresDB:
     async def write(self, df: pl.DataFrame, table_name: str, if_exists: TRANSACTION = "UPSERT",
                     chunk_size: int = 10000, primary_keys: Optional[List[str]] = None) -> None:
         
-        log = TransactionLog(pipeline=self.run.pipeline, run_id=self.run.id, table=table_name, transaction=if_exists, rows=len(df), log_init=self.log_transaction_start)
+        log = TransactionLog(pipeline=self.run.pipeline, logger=self.run.logger, run_id=self.run.id, table_name=table_name, transaction=if_exists, rows=len(df), log_init=self.log_transaction_start)
         df = df.drop_nulls(primary_keys).unique(primary_keys) if primary_keys else df
         if not log.rows:
             log.finish("UNKNOWN", "Empty dataframe")
@@ -240,11 +224,39 @@ class PostgresDB:
             log.finish("FAILED", e)
             await self.execute(*log.sql_insert())
             raise
-    
-    async def create_model_tables(self, *models: Tuple[PiperLog]):
+
+    async def alter_model_table(self, schema: str, table: str, sql_cols: dict) -> None:
+        table_data = await self.query(f"""
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_schema = '{schema}'
+            AND table_name = '{table}';
+        """)
+        existing_cols = {col['column_name'] for col in table_data}
+        alter_statements = [
+            f'ADD COLUMN "{field_name}" {col_type}'
+            for field_name, col_type in sql_cols.items()
+            if field_name not in existing_cols
+        ]
+        if alter_statements:
+            alter_table_sql = f'ALTER TABLE {schema}.{table} {", ".join(alter_statements)};'
+            await self.execute(alter_table_sql)
+
+    async def create_model_tables(self, *models: Tuple[type["PiperLog"]]):
+        tasks = []
         for m in models:
-            schema = m.__tablename__.split('.')[0]
-            if schema:
-                await self.create_schema(schema)
-            await self.execute(m.create_table_sql())
-                
+            tasks.append(self._create_or_alter_model_table(m))
+        await asyncio.gather(*tasks)
+
+    async def _create_or_alter_model_table(self, model):
+        sql_cols = model.sql_columns()
+        schema, table = self.parse_table_name(model.__tablename__)
+        if schema:
+            await self.create_schema(schema)
+        exists = await self.table_exists(schema, table)
+        if not exists:
+            cols = ", ".join([f'"{key}" {val}' for key, val in sql_cols.items()])
+            create_sql = f'CREATE TABLE {model.__tablename__} ({cols});'
+            await self.execute(create_sql)
+        else:
+            await self.alter_model_table(schema, table, sql_cols)

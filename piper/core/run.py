@@ -1,10 +1,10 @@
 from pydantic import Field, ConfigDict
-from typing import TYPE_CHECKING, Optional, List, Any
+from typing import TYPE_CHECKING, Optional, List, Any, TypeVar, Generic, Union
 from datetime import datetime
 import asyncio
 from .exceptions import ErrorThresholdExceeded
 from .models import PiperLog, PiperBase
-from ..database import PostgresDB
+from ..database import Postgres, SQLite
 from ..logger import Logger
 from ..http import HTTPClient
 
@@ -57,21 +57,21 @@ class Config(PiperBase):
         if not self.db_url:
             self.log_db = False
         return super().model_post_init(__context)
-    
 
-class Run(PiperLog):
+ConfigType = TypeVar('ConfigType', bound=Config)
+
+class Run(PiperLog, Generic[ConfigType]):
     __tablename__ = "logs.pipeline_run"
     log_type: str = "MAIN"
     errors: int = 0
     _pipeline: "Pipeline"
     _task_queue: list = []
     _log_worker_task: asyncio.Task = None
-    kwargs: dict = Field(default=None, exclude=True)
     token: str = Field(default=None, exclude=True)
     headers: dict = Field(default=None, exclude=True)
     cookies: dict = Field(default=None, exclude=True)
-    config: Config = Field(default_factory=Config, exclude=True)
-    db: Optional["PostgresDB"] = Field(default=None, exclude=True)
+    config: ConfigType = Field(default_factory=Config, exclude=True)
+    db: Optional[Union["Postgres", "SQLite"]] = Field(default=None, exclude=True)
     http: Optional["HTTPClient"] = Field(default=None, exclude=True)
     task_runs: List["TaskRun"] = Field(default=[], exclude=True)
     log_queue: asyncio.Queue = Field(default=None, exclude=True)
@@ -83,7 +83,10 @@ class Run(PiperLog):
         if self.http is None:
             self.http = HTTPClient(self)
         if self.config.db_url:
-            self.db = PostgresDB(self.config.db_url, self)
+            if "sqlite" in self.config.db_url:
+                self.db = SQLite(self.config.db_url, self)
+            else:
+                self.db = Postgres(self.config.db_url, self)
         if self.config.log_db:
             self.log_queue = asyncio.Queue()  
             self._log_worker_task = asyncio.create_task(self.log_worker())  
@@ -125,3 +128,5 @@ class Run(PiperLog):
     async def insert_log(self, obj: PiperLog):
         if self.config.log_db:
             await self.db.insert_obj(obj)
+
+RunType = TypeVar('RunType', bound=Run)

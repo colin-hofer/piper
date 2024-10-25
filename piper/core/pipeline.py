@@ -1,18 +1,17 @@
-from typing import List, Callable, Coroutine, Union, Generic, TypeVar
-from pydantic import BaseModel
+from typing import List, Callable, Coroutine, Union, Generic, TypeVar, Type
 import asyncio
 
 from .task import SyncTask, AsyncTask, TaskType, TaskRun
-from .run import Config, Run
+from .run import ConfigType, RunType, Config, Run
 from .exceptions import ErrorThresholdExceeded
 from ..http import RequestLog
 from ..database import TransactionLog
 from ..logger.logger import Logger
 
 TaskIdentifier = Union[str, TaskType, List[Union[str, TaskType]]]
-ConfigType = TypeVar('ConfigType', bound=BaseModel)
 
-class Pipeline(Generic[ConfigType]):
+
+class Pipeline(Generic[ConfigType, RunType]):
     """
     Pipeline class for managing and executing a series of tasks with flexible behavior.
     The Pipeline class allows for the creation and execution of tasks in a specified order, 
@@ -60,25 +59,22 @@ class Pipeline(Generic[ConfigType]):
             await run.db.write(processed_data, 'mydatabase.processed_data', primary_keys=['process_id'])
 
         if __name__ == "__main__":
-            config = Config(
-                    db_url=DB,
-                    raise_errors=True,
-                    http_per_second=100
-                )
-            my_pipeline(config)
+            my_pipeline(db_url=DB, raise_all=True, http_per_second=100)
         ```
     """
+
     def __init__(
             self, 
             name: str,  
-            config_model: type[Config] = Config
+            config_model: Type[ConfigType] = Config,
+            run_model: Type[RunType] = Run
             ):
         self.name = name
         self.logger = Logger(self.name)
         self.config_model = config_model
+        self.run_model = run_model
         self.tasks: List[TaskType] = []
         self._is_locked = False
-        self.default_run = Run(log_init=False, config=self.config_model(), pipeline=self.name)
 
     def __call__(self, *args, **kwargs):
         self.logger.warning(f"Pipeline called directly. This is blocking and not recommended for production use.")
@@ -100,7 +96,7 @@ class Pipeline(Generic[ConfigType]):
         """
         if run_first and depends_on:
             raise ValueError("Task cannot be both run_first and depends_on")
-        def decorator(func: Callable[[Run], Coroutine]):
+        def decorator(func: Callable[[RunType], Coroutine]):
             if asyncio.iscoroutinefunction(func):
                 obj = AsyncTask(self, func, name=name, run_first=run_first, run_last=run_last, main=main, interval_minutes=interval_minutes, depends_on=depends_on)
             else:
@@ -108,18 +104,18 @@ class Pipeline(Generic[ConfigType]):
             self.tasks.append(obj)
             return obj
         return decorator
-        
-    def _main_coroutines(self, run: Run):
+
+    def _main_coroutines(self, run: RunType):
         selected_tasks = [t for t in self.tasks if t.name in run.specified_tasks or t.fname in run.specified_tasks] if run.specified_tasks else self.tasks
         main_coroutines = [task.execute(run) for task in selected_tasks if task.main]
         return main_coroutines
-    
-    def _interval_coroutines(self, run: Run):
+
+    def _interval_coroutines(self, run: RunType):
         interval_tasks = [task for task in self.tasks if task.interval_minutes]
         interval_coroutines = [task.run_at_interval(run) for task in interval_tasks]
         return interval_coroutines
-    
-    def _dependent_coroutines(self, run: Run):
+
+    def _dependent_coroutines(self, run: RunType):
         completed_runs = [tr.task for tr in run.task_runs if tr.status == "COMPLETED"]
         dependent_coroutines = []
         for task in self.tasks:
@@ -127,18 +123,17 @@ class Pipeline(Generic[ConfigType]):
                 dependent_coroutines.append(task.execute(run))
         return dependent_coroutines
 
-    async def _prepare_run(self, config: Config = None, tasks: TaskIdentifier = None, **kwargs) -> Run:
+    async def _prepare_run(self, config: ConfigType = None, tasks: TaskIdentifier = None, **kwargs) -> Run:
         specified_tasks = tasks or []
         config = config or self.config_model(**kwargs)
-        run = Run(pipeline=self.name, _pipeline=self, logger=self.logger, config=config, write_db=config.log_db, kwargs=kwargs, specified_tasks=specified_tasks)
+        run = self.run_model(pipeline=self.name, _pipeline=self, logger=self.logger, config=config, write_db=config.log_db, kwargs=kwargs, specified_tasks=specified_tasks)
         if config.log_db:
-            await run.create_model_tables(Run, TaskRun, RequestLog, TransactionLog)
+            await run.create_model_tables(self.run_model, TaskRun, RequestLog, TransactionLog)
         await run.upsert_log(run)
         return run
     
-    async def run(self, config: Config = None, tasks: TaskIdentifier = None, **kwargs):
+    async def run(self, config: ConfigType = None, tasks: TaskIdentifier = None, **kwargs):
         """
-
         Executes the pipeline with the given configuration.
         This method runs the pipeline tasks in a specific order: first tasks, main tasks, and last tasks.
         It also handles interval tasks that need to be run at specific intervals. The pipeline can be locked
@@ -182,7 +177,7 @@ class Pipeline(Generic[ConfigType]):
             finally:
                 interval_task_group.cancel()
                 try:
-                    await interval_task_group  # Await cancellation of interval tasks
+                    await interval_task_group 
                 except asyncio.CancelledError:
                     pass
                 if run.status == "RUNNING":

@@ -5,3 +5,4 @@ poetry.lock
 .DS_Store
 tests
 *.xml
+test.db

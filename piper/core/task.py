@@ -3,12 +3,12 @@ from datetime import datetime
 from datetime import datetime
 import inspect
 import asyncio
-from .run import Run
+from .run import Run, RunType
 from .exceptions import ErrorThresholdExceeded
 from .models import PiperLog
 
 if TYPE_CHECKING:
-    from ..database import PostgresDB
+    from ..database import Postgres
     from .pipeline import Pipeline
 
 
@@ -54,18 +54,18 @@ class BaseTask:
             return other.task == self.name
         return False
     
-    def _parse_args(self, *args: Any, **kwargs: Any) -> tuple[Optional[Run], tuple, dict]:
-        if args and isinstance(args[0], Run):
+    def _parse_args(self, *args: Any, **kwargs: Any) -> tuple[Optional[RunType], tuple, dict]:
+        if args and isinstance(args[0], self.pipeline.run_model):
             run = args[0]
             if not self.expects_run:
                 args = args[1:]
-        elif 'run' in kwargs and isinstance(kwargs['run'], Run):
+        elif 'run' in kwargs and isinstance(kwargs['run'], self.pipeline.run_model):
             run = kwargs['run']
             if not self.expects_run:
                 kwargs.pop('run')
         else:
             self.logger.debug(f"Task {self.name} is missing a Run object, using Pipeline.default_run")
-            run = self.pipeline.default_run
+            run = self.pipeline.run_model(log_init=False, config=self.pipeline.config_model(), pipeline=self.name)
         return run, args, kwargs
     
     async def execute(self, *args, **kwargs):
