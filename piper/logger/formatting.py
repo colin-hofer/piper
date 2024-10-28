@@ -48,14 +48,14 @@ class LogFormatter(Formatter):
         colored_level = f"{level_color}{level}{R}"
         return f"{colored_timestamp} | {colored_level} | {msg}"
     
-def format_data(data: dict):
+def format_log_data(data: dict):
     items = [
         # f"{data['pipeline']:<10}",
         TYPE_COLOR.get(data["log_type"]),
         STATUS_COLOR.get(data["status"]),
         f"{BLUE}{data.get('task')}{R}" if "task" in data else None,
         data.get("transaction"),
-        data.get("table"),
+        data.get("table_name"),
         f"{data['rows']} rows" if "rows" in data else None,
         METHOD_COLOR.get(data.get("method")),
         str(data["status_code"]) if "status_code" in data else None,

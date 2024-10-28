@@ -160,6 +160,7 @@ class HTTPClient:
                             cookies=cookies, auth=auth, allow_redirects=allow_redirects, timeout=timeout, **kwargs
                         )
                     response.raise_for_status()
+                    http_log.url = str(response.real_url)
                     http_log.finish(response.status)
                     return await self._handle_response(response, response_type, **kwargs)
                 except aiohttp.ClientResponseError as e:

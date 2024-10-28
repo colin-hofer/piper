@@ -2,7 +2,7 @@ import logging
 import sys
 from typing import TYPE_CHECKING
 
-from .formatting import LogFormatter, format_data
+from .formatting import LogFormatter, format_log_data
 
 if TYPE_CHECKING:
     from ..core.models import PiperLog
@@ -21,7 +21,7 @@ class Logger(logging.Logger):
 
     def log_obj(self, obj: type["PiperLog"]):
         data: dict = obj.model_dump(exclude_none=True)
-        log_str = format_data(data)
+        log_str = format_log_data(data)
         if data["status"] == "FAILED":
             self.error(log_str)
         else: 
