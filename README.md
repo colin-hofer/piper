@@ -101,22 +101,6 @@ Or, to run the pipeline asynchronously (recommended when dealing with multiple p
 await my_pipeline.run(db_url=DB, raise_all=True, http_per_second=100)
 ```
 
-## Advanced Configuration
-
-Piper allows for advanced configuration through the `Config` class. A Config class is initialized using the keyword arguments passed to `Pipeline.__call__` or `Pipeline.run`. Alternatively a config object can be passed to the `config` keyword argument. `Config` allows configuration of various aspects of the pipeline, such as database URL, HTTP concurrency limits, and more. Config subclasses can be defined to pass additional arguments into the pipeline. When using a custom config subclass, pass it to the `config_model` attribute when initializing `Pipeline`.
-
-```python
-from piper.run import Config
-
-config = Config(
-    db_url="postgres://user:password@localhost:5432/mydatabase",
-    http_concurrency_limit=50,
-    http_per_second=20,
-    raise_errors=True,
-    lock_pipeline=True,
-    tasks=["fetch_data", "fetch_processes"]
-)
-```
 <!-- 
 ### Database Operations
 

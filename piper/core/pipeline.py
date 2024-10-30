@@ -10,7 +10,6 @@ from ..logger.logger import Logger
 
 TaskIdentifier = Union[str, TaskType, List[Union[str, TaskType]]]
 
-
 class Pipeline(Generic[ConfigType, RunType]):
     """
     Pipeline class for managing and executing a series of tasks with flexible behavior.

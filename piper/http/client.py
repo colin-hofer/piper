@@ -117,6 +117,7 @@ class HTTPClient:
         auth: Optional[aiohttp.BasicAuth] = None,
         allow_redirects: bool = True,
         timeout: Optional[aiohttp.ClientTimeout] = None,
+        inject: Optional[dict] = None,
         **kwargs: Any
     ) -> Any:
         """
@@ -207,7 +208,7 @@ class HTTPClient:
             offset += page_size
         return all_data
 
-    async def _handle_response(self, response: aiohttp.ClientResponse, response_type: str, chunk_size: int = 1024, to_file: str = None, **kwargs):
+    async def _handle_response(self, response: aiohttp.ClientResponse, response_type: str, chunk_size: int = 1024, to_file: str = None, inject: dict = None, **kwargs):
         """
         Handle the HTTP response based on the expected response type.
 
@@ -221,7 +222,12 @@ class HTTPClient:
             Any: The processed response data.
         """
         if response_type == 'json':
-            return await response.json()
+            data = await response.json()
+            if inject:
+                if isinstance(data, dict):
+                    data.update(inject)
+                elif isinstance(data, list):
+                    [item.update(inject) for item in data]
         elif response_type == 'text':
             return await response.text()
         elif response_type == 'file':

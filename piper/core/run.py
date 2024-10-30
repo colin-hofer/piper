@@ -2,7 +2,7 @@ from pydantic import Field, ConfigDict
 from typing import TYPE_CHECKING, Optional, List, Any, TypeVar, Generic, Union
 from datetime import datetime
 import asyncio
-from .exceptions import ErrorThresholdExceeded
+from .exceptions import ErrorThresholdExceeded, PipelineAborted
 from .models import PiperLog, PiperBase
 from ..database import Postgres, SQLite
 from ..logger import Logger
@@ -106,6 +106,13 @@ class Run(PiperLog, Generic[ConfigType]):
                 await self._log_worker_task 
             except asyncio.CancelledError:
                 pass 
+
+    async def sleep(self, seconds: int):
+        await asyncio.sleep(seconds)
+
+    def abort(self):
+        """Raise a PipelineAborted exception to stop the pipeline."""
+        raise PipelineAborted(f"Pipeline {self.pipeline} was aborted")
 
     def error_increment(self):
         self.errors += 1
