@@ -163,7 +163,7 @@ class HTTPClient:
                     response.raise_for_status()
                     http_log.url = str(response.real_url)
                     http_log.finish(response.status)
-                    return await self._handle_response(response, response_type, **kwargs)
+                    return await self._handle_response(response, response_type, inject=inject, **kwargs)
                 except aiohttp.ClientResponseError as e:
                     status_code = e.status
                     http_log.finish(status_code, error_message=e)
@@ -227,7 +227,8 @@ class HTTPClient:
                 if isinstance(data, dict):
                     data.update(inject)
                 elif isinstance(data, list):
-                    [item.update(inject) for item in data]
+                    for item in data:
+                        item.update(inject)
             return data
         elif response_type == 'text':
             return await response.text()
