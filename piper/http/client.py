@@ -228,6 +228,7 @@ class HTTPClient:
                     data.update(inject)
                 elif isinstance(data, list):
                     [item.update(inject) for item in data]
+            return data
         elif response_type == 'text':
             return await response.text()
         elif response_type == 'file':
