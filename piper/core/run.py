@@ -1,15 +1,15 @@
 from pydantic import Field, ConfigDict
-from typing import TYPE_CHECKING, Optional, List, Any, TypeVar, Generic, Union
+from typing import TYPE_CHECKING, Optional, List, Any, TypeVar, Generic, Union, Tuple
 from datetime import datetime
 import asyncio
-from .exceptions import ErrorThresholdExceeded, PipelineAborted
+from .exceptions import ErrorThresholdExceeded, PipelineAborted, TaskTimeout
 from .models import PiperLog, PiperBase
 from ..database import Postgres, SQLite
 from ..logger import Logger
 from ..http import HTTPClient
 
 if TYPE_CHECKING:
-    from .pipeline import Pipeline
+    from .pipeline import Pipeline, TaskIdentifier
     from .task import TaskRun
     
 DEFAULT_DB = "postgres://colin:1234@localhost:5432/piper"
@@ -109,6 +109,18 @@ class Run(PiperLog, Generic[ConfigType]):
 
     async def sleep(self, seconds: int):
         await asyncio.sleep(seconds)
+
+    async def has_run(self, *tasks: Tuple["TaskIdentifier"]):
+        return all(t in self.task_runs for t in tasks)
+
+    async def until_runs(self, *tasks: Tuple["TaskIdentifier"], timeout: float = 86400):
+        async def wait_for_tasks():
+            while not await self.has_run(*tasks):
+                await self.sleep(0.5)
+        try:
+            await asyncio.wait_for(wait_for_tasks(), timeout=timeout)
+        except asyncio.TimeoutError:
+            raise asyncio.TimeoutError(f"Timeout reached: Tasks {tasks} did not all complete within {timeout} seconds.")
 
     def abort(self):
         """Raise a PipelineAborted exception to stop the pipeline."""

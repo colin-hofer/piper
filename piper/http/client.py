@@ -182,7 +182,42 @@ class HTTPClient:
                         http_log.finish()
                     await self.run.upsert_log(http_log)
 
-    async def get_offset_paginated(self, url, page_size=1000, data_path="records", **kwargs) -> List[Any]:
+    # async def get_offset_paginated(self, url, page_size=1000, data_path="records", **kwargs) -> List[Any]:
+    #     """
+    #     Get data from a paginated endpoint using offset pagination.
+
+    #     Args:
+    #         url (str): The URL to request.
+    #         page_size (int, optional): The number of records per page. Defaults to 1000.
+    #         data_path (str, optional): The path to the data in the response. Defaults to "records".
+
+    #     Returns:
+    #         List[Dict[str, Any]]: The aggregated data from all pages.
+    #     """
+    #     all_data = []
+    #     offset = 0
+    #     params = kwargs.get('params', {}).copy()
+    #     params['limit'] = page_size
+    #     while True:
+    #         params["offset"] = offset
+    #         response_data = await self.get(url, params=params, **kwargs)
+    #         data = response_data[data_path]
+    #         all_data.extend(data)
+    #         if len(data) < page_size:
+    #             break
+    #         offset += page_size
+    #     return all_data
+
+    async def get_offset_paginated(
+        self,
+        url: str,
+        page_size: int = 1000,
+        batch_size: int = 5,
+        data_path: str = "records",
+        limit_param: str = "limit",
+        offset_param: str = "offset",
+        **kwargs,
+    ) -> List[Any]:
         """
         Get data from a paginated endpoint using offset pagination.
 
@@ -190,23 +225,30 @@ class HTTPClient:
             url (str): The URL to request.
             page_size (int, optional): The number of records per page. Defaults to 1000.
             data_path (str, optional): The path to the data in the response. Defaults to "records".
+            batch_size (int, optional): The number of requests to send concurrently. Defaults to 5.
 
         Returns:
             List[Dict[str, Any]]: The aggregated data from all pages.
         """
         all_data = []
         offset = 0
-        params = kwargs.get('params', {}).copy()
-        params['limit'] = page_size
+        params = kwargs.get("params", {}).copy()
+        params[limit_param] = page_size
         while True:
-            params["offset"] = offset
-            response_data = await self.get(url, params=params, **kwargs)
-            data = response_data[data_path]
-            all_data.extend(data)
-            if len(data) < page_size:
-                break
-            offset += page_size
-        return all_data
+            offsets = [offset + i * page_size for i in range(batch_size)]
+            tasks = [
+                self.get(url, params={**params, offset_param: offset_value}, **kwargs)
+                for offset_value in offsets
+            ]
+            responses = await self.run.gather(*tasks)
+            batch_data = []
+            for response in responses:
+                data = response[data_path]
+                batch_data.extend(data)
+                if len(data) < page_size:
+                    return all_data + batch_data
+            all_data.extend(batch_data)
+            offset += page_size * batch_size
 
     async def _handle_response(self, response: aiohttp.ClientResponse, response_type: str, chunk_size: int = 1024, to_file: str = None, inject: dict = None, **kwargs):
         """

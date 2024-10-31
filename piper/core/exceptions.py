@@ -1,7 +1,13 @@
 
 
-class ErrorThresholdExceeded(Exception):
+class PipelineException(Exception):
     pass
 
-class PipelineAborted(Exception):
+class ErrorThresholdExceeded(PipelineException):
+    pass
+
+class PipelineAborted(PipelineException):
+    pass
+
+class TaskTimeout(PipelineException):
     pass

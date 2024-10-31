@@ -4,7 +4,7 @@ from datetime import datetime
 import inspect
 import asyncio
 from .run import Run, RunType
-from .exceptions import ErrorThresholdExceeded, PipelineAborted
+from .exceptions import PipelineException
 from .models import PiperLog
 
 if TYPE_CHECKING:
@@ -17,6 +17,11 @@ class TaskRun(PiperLog):
     task: Optional[str] = None
     log_type: str = "TASK"
     run_id: str
+
+    def __eq__(self, other):
+        if isinstance(other, (str, TaskType)):
+            return other == self.task
+        return other == self.task
 
 
 class BaseTask:
@@ -95,7 +100,7 @@ class AsyncTask(BaseTask):
         except Exception as e:
             task_run.finish("FAILED", e)
             run.error_increment()
-            if isinstance(e, (ErrorThresholdExceeded, PipelineAborted)) or run.config.raise_all:
+            if isinstance(e, PipelineException) or run.config.raise_all:
                 raise e
         finally:
             if not task_run.finished:
@@ -122,9 +127,8 @@ class SyncTask(BaseTask):
         except Exception as e:
             task_run.finish("FAILED", e)
             run.error_increment()
-            if run.config.raise_all:
+            if isinstance(e, PipelineException) or run.config.raise_all:
                 raise e
-            raise ErrorThresholdExceeded from e
         finally:
             if not task_run.finished:
                 task_run.finish("FAILED")

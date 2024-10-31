@@ -168,7 +168,7 @@ class Pipeline(Generic[ConfigType, RunType]):
                     await run.gather(*coroutines)
                 await run.gather(*[task.execute(run) for task in self.tasks if task.run_last]) 
                 run.finish("COMPLETED") if run.errors == 0 else run.finish("PARTIAL")
-            except (ErrorThresholdExceeded, Exception) as e:
+            except Exception as e:
                 run.finish("FAILED", error_message=str(e))
                 if not isinstance(e, ErrorThresholdExceeded):
                     run.error_increment()
