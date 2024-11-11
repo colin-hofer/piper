@@ -38,7 +38,6 @@ METHOD_COLOR = {
     "OPTIONS": "OPTIONS",
 }
 
-
 class LogFormatter(Formatter):
     def format(self, record):
         level_color = LEVEL_COLORS.get(record.levelname, R)
@@ -50,7 +49,6 @@ class LogFormatter(Formatter):
     
 def format_log_data(data: dict):
     items = [
-        # f"{data['pipeline']:<10}",
         TYPE_COLOR.get(data["log_type"]),
         STATUS_COLOR.get(data["status"]),
         f"{BLUE}{data.get('task')}{R}" if "task" in data else None,
@@ -65,3 +63,4 @@ def format_log_data(data: dict):
         data.get("error_message") or data.get("message"),
     ]
     return " | ".join(filter(None, items))
+

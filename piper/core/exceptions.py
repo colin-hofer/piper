@@ -11,3 +11,6 @@ class PipelineAborted(PipelineException):
 
 class TaskTimeout(PipelineException):
     pass
+
+class TaskDependencyError(PipelineException):
+    pass

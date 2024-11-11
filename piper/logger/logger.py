@@ -7,9 +7,11 @@ from .formatting import LogFormatter, format_log_data
 if TYPE_CHECKING:
     from ..core.models import PiperLog
 
+DEFAULT_LOG = "Piper"
 
 class Logger(logging.Logger):
-    def __init__(self, name, level = 0):
+    def __init__(self, name: str = None, level = 0):
+        name = name or DEFAULT_LOG
         super().__init__(name, level)
         self.setLevel(logging.INFO)
         handler = logging.StreamHandler(sys.stdout)

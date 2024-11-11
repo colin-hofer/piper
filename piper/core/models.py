@@ -21,10 +21,10 @@ class PiperLog(PiperBase):
     status: STATUS = "RUNNING"
     error_message: Optional[str] = None
     finished: bool = Field(default=False, exclude=True)
-    logger: Logger = Field(default=None, exclude=True)
     write_db: bool = Field(default=True, exclude=True)
     log_init: bool = Field(default=True, exclude=True)
-    
+    logger: Logger = Field(default=None, exclude=True)
+
     def model_post_init(self, __context):
         if self.log_init:
             self.log_state()
@@ -43,18 +43,14 @@ class PiperLog(PiperBase):
         self.logger.log_obj(self)
             
     def sql_upsert(self) -> tuple[str, list]:
-        table_name = self.__tablename__
-        serialized_data = self.model_dump(exclude_none=True)
-        columns = ", ".join([f'"{field}"' for field in serialized_data.keys()])
-        placeholders = ", ".join([f"${i+1}" for i in range(len(serialized_data))])
-        update_set_clause = ", ".join([f'"{field}" = EXCLUDED."{field}"' for field in serialized_data.keys() if field != 'id'])
-        sql = f"""
-        INSERT INTO {table_name} ({columns})
-        VALUES ({placeholders})
+        sql_insert, values = self.sql_insert()
+        update_set_clause = ", ".join([f'"{field}" = EXCLUDED."{field}"' for field in self.model_dump(exclude_none=True).keys() if field != 'id'])
+        sql_upsert = f"""
+        {sql_insert.rstrip(';')}
         ON CONFLICT ("id") DO UPDATE
         SET {update_set_clause};
         """
-        return sql, list(serialized_data.values())
+        return sql_upsert, values
 
     def sql_insert(self) -> tuple[str, list]:
         table_name = self.__tablename__
@@ -69,29 +65,21 @@ class PiperLog(PiperBase):
     
     def sqlite_upsert(self, with_schema: bool = True) -> tuple[str, list]:
         """Generates an SQL upsert (insert or update on conflict) for SQLite."""
-        table_name = self.__tablename__.split('.')[-1]
-        serialized_data = self.model_dump(exclude_none=True)
-        
-        columns = ", ".join([f'"{field}"' for field in serialized_data.keys()])
-        placeholders = ", ".join(["?" for _ in serialized_data])
-        update_set_clause = ", ".join([f'"{field}" = excluded."{field}"' for field in serialized_data.keys() if field != 'id'])
-
-        sql = f"""
-        INSERT INTO {table_name} ({columns})
-        VALUES ({placeholders})
+        sql_insert, values = self.sqlite_insert(with_schema)
+        update_set_clause = ", ".join([f'"{field}" = excluded."{field}"' for field in self.model_dump(exclude_none=True).keys() if field != 'id'])
+        sql_upsert = f"""
+        {sql_insert.rstrip(';')}
         ON CONFLICT ("id") DO UPDATE
         SET {update_set_clause};
         """
-        return sql, list(serialized_data.values())
-    
+        return sql_upsert, values
+
     def sqlite_insert(self, with_schema: bool = True) -> tuple[str, list]:
         """Generates an SQL insert for SQLite."""
         table_name = self.__tablename__.split('.')[-1]
         serialized_data = self.model_dump(exclude_none=True)
-        
         columns = ", ".join([f'"{field}"' for field in serialized_data.keys()])
         placeholders = ", ".join(["?" for _ in serialized_data])
-        
         sql = f"""
         INSERT INTO {table_name} ({columns})
         VALUES ({placeholders});

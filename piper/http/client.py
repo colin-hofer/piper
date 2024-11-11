@@ -118,6 +118,7 @@ class HTTPClient:
         allow_redirects: bool = True,
         timeout: Optional[aiohttp.ClientTimeout] = None,
         inject: Optional[dict] = None,
+        to_file: Optional[str] = None,
         **kwargs: Any
     ) -> Any:
         """
@@ -163,7 +164,7 @@ class HTTPClient:
                     response.raise_for_status()
                     http_log.url = str(response.real_url)
                     http_log.finish(response.status)
-                    return await self._handle_response(response, response_type, inject=inject, **kwargs)
+                    return await self._handle_response(response, response_type, inject=inject, to_file=to_file, **kwargs)
                 except aiohttp.ClientResponseError as e:
                     status_code = e.status
                     http_log.finish(status_code, error_message=e)

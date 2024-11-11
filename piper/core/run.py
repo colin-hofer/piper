@@ -2,7 +2,7 @@ from pydantic import Field, ConfigDict
 from typing import TYPE_CHECKING, Optional, List, Any, TypeVar, Generic, Union, Tuple
 from datetime import datetime
 import asyncio
-from .exceptions import ErrorThresholdExceeded, PipelineAborted, TaskTimeout
+from .exceptions import ErrorThresholdExceeded, PipelineAborted, TaskTimeout, TaskDependencyError
 from .models import PiperLog, PiperBase
 from ..database import Postgres, SQLite
 from ..logger import Logger
@@ -11,7 +11,7 @@ from ..http import HTTPClient
 if TYPE_CHECKING:
     from .pipeline import Pipeline, TaskIdentifier
     from .task import TaskRun
-    
+
 DEFAULT_DB = "postgres://colin:1234@localhost:5432/piper"
 
 
@@ -26,13 +26,14 @@ class Config(PiperBase):
         lock_pipeline (bool): Flag to indicate whether to lock the pipeline during runs to prevent concurrent runs. Defaults to False.
         log_db (bool): Flag to indicate whether to log to the database. Defaults to True.
         tasks (List[str]): A list of main tasks to run. If None, all main tasks will run. Defaults to None.
-        
+
         username (str): A generic username attribute for use in tasks. Defaults to None.
         api_key (str): A generic API key attribute for use in tasks. Defaults to None.
         password (str): A generic password attribute for use in tasks. Defaults to None.
         base_url (str): A generic base url attribute for use in tasks. Defaults to None.
     Subclasses can be created to add more attributes that need to be passed to the run.
     """
+
     model_config = ConfigDict(arbitrary_types_allowed=True, validate_assignment=True)
     db_url: str = Field(default=None)
     created_at: datetime = Field(default_factory=datetime.now)
@@ -45,26 +46,27 @@ class Config(PiperBase):
     lock_pipeline: bool = False
     log_db: bool = True
     tasks: List[str] = []
-    
+
     username: str = None
     api_key: str = None
     password: str = None
     base_url: str = None
     client_id: str = None
     client_secret: str = None
-    
+
     def model_post_init(self, __context):
         if not self.db_url:
             self.log_db = False
         return super().model_post_init(__context)
 
-ConfigType = TypeVar('ConfigType', bound=Config)
+
+ConfigType = TypeVar("ConfigType", bound=Config)
+
 
 class Run(PiperLog, Generic[ConfigType]):
     __tablename__ = "logs.pipeline_run"
     log_type: str = "MAIN"
     errors: int = 0
-    _pipeline: "Pipeline"
     _task_queue: list = []
     _log_worker_task: asyncio.Task = None
     token: str = Field(default=None, exclude=True)
@@ -75,6 +77,7 @@ class Run(PiperLog, Generic[ConfigType]):
     http: Optional["HTTPClient"] = Field(default=None, exclude=True)
     task_runs: List["TaskRun"] = Field(default=[], exclude=True)
     log_queue: asyncio.Queue = Field(default=None, exclude=True)
+    pipeline_obj: "Pipeline" = Field(default=None, exclude=True)
     specified_tasks: List[Any] = Field(default=[], exclude=True)
 
     def model_post_init(self, __context):
@@ -88,8 +91,8 @@ class Run(PiperLog, Generic[ConfigType]):
             else:
                 self.db = Postgres(self.config.db_url, self)
         if self.config.log_db:
-            self.log_queue = asyncio.Queue()  
-            self._log_worker_task = asyncio.create_task(self.log_worker())  
+            self.log_queue = asyncio.Queue()
+            self._log_worker_task = asyncio.create_task(self.log_worker())
         return super().model_post_init(__context)
 
     async def log_worker(self):
@@ -100,12 +103,12 @@ class Run(PiperLog, Generic[ConfigType]):
 
     async def stop_log_worker(self):
         if self.log_queue is not None:
-            await self.log_queue.join() 
+            await self.log_queue.join()
             self._log_worker_task.cancel()
             try:
-                await self._log_worker_task 
+                await self._log_worker_task
             except asyncio.CancelledError:
-                pass 
+                pass
 
     async def sleep(self, seconds: int):
         await asyncio.sleep(seconds)
@@ -113,14 +116,18 @@ class Run(PiperLog, Generic[ConfigType]):
     async def has_run(self, *tasks: Tuple["TaskIdentifier"]):
         return all(t in self.task_runs for t in tasks)
 
-    async def until_runs(self, *tasks: Tuple["TaskIdentifier"], timeout: float = 86400):
+    async def wait_for(self, *tasks: Tuple["TaskIdentifier"], timeout: float = 86400):
+        if not all(t in self.pipeline_obj.tasks for t in tasks):
+            raise TaskDependencyError("Waiting for tasks that are not in the pipeline")
         async def wait_for_tasks():
             while not await self.has_run(*tasks):
                 await self.sleep(0.5)
         try:
             await asyncio.wait_for(wait_for_tasks(), timeout=timeout)
         except asyncio.TimeoutError:
-            raise asyncio.TimeoutError(f"Timeout reached: Tasks {tasks} did not all complete within {timeout} seconds.")
+            raise TaskTimeout(
+                f"Timeout reached: Tasks {tasks} did not all complete within {timeout} seconds."
+            )
 
     def abort(self):
         """Raise a PipelineAborted exception to stop the pipeline."""
@@ -133,7 +140,7 @@ class Run(PiperLog, Generic[ConfigType]):
 
     async def gather(self, *tasks):
         gathered_tasks = asyncio.gather(*tasks)
-        self._task_queue.append(gathered_tasks) 
+        self._task_queue.append(gathered_tasks)
         return await gathered_tasks
 
     async def create_model_tables(self, *models):
@@ -148,4 +155,5 @@ class Run(PiperLog, Generic[ConfigType]):
         if self.config.log_db:
             await self.db.insert_obj(obj)
 
-RunType = TypeVar('RunType', bound=Run)
+
+RunType = TypeVar("RunType", bound=Run)

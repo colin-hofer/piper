@@ -1,7 +1,7 @@
 from typing import List, Callable, Coroutine, Union, Generic, TypeVar, Type
 import asyncio
 
-from .task import SyncTask, AsyncTask, TaskType, TaskRun
+from .task import SyncTask, AsyncTask, TaskType, TaskRun, task
 from .run import ConfigType, RunType, Config, Run
 from .exceptions import ErrorThresholdExceeded
 from ..http import RequestLog
@@ -125,7 +125,15 @@ class Pipeline(Generic[ConfigType, RunType]):
     async def _prepare_run(self, config: ConfigType = None, tasks: TaskIdentifier = None, **kwargs) -> Run:
         specified_tasks = tasks or []
         config = config or self.config_model(**kwargs)
-        run = self.run_model(pipeline=self.name, _pipeline=self, logger=self.logger, config=config, write_db=config.log_db, kwargs=kwargs, specified_tasks=specified_tasks)
+        run = self.run_model(
+            pipeline=self.name, 
+            pipeline_obj=self, 
+            logger=self.logger, 
+            config=config, 
+            write_db=config.log_db, 
+            kwargs=kwargs, 
+            specified_tasks=specified_tasks
+            )
         if config.log_db:
             await run.create_model_tables(self.run_model, TaskRun, RequestLog, TransactionLog)
         await run.upsert_log(run)
@@ -186,3 +194,4 @@ class Pipeline(Generic[ConfigType, RunType]):
         return run
 
 Run.model_rebuild()
+DEFAULT_PIPELINE = Pipeline("Piper")
